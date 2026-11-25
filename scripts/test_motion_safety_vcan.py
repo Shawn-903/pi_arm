@@ -46,6 +46,7 @@ class Emulator:
             self.drop_stop_ack = set()
             self.drop_feedback = set()
             self.drop_position_ack = set()
+            self.hold_angle_offset = {}
             self.frames = []
             self.last = time.monotonic()
 
@@ -88,6 +89,8 @@ class Emulator:
                 if data[0] == 0xa4:
                     self.targets[motor] = struct.unpack('<i', data[4:])[0]/100
                     self.speeds[motor] = struct.unpack('<H', data[2:4])[0]
+                    if motor in self.hold_angle_offset:
+                        self.positions[motor] = self.targets[motor] + self.hold_angle_offset[motor]
                     reply = bytes([0xa4]) + response(self.motors[motor], bytes([0x9c])+bytes(7))[1:]
                 else:
                     if data[0] == 0x81:
@@ -420,6 +423,9 @@ def main():
                 values, _ = command(p, 'read')
                 assert values['stop_failed'] == '0'
                 assert not emulator.frames_for(0xa4)
+                emulator.drop_stop_ack = {3}
+                _, line = command(p, 'stop_hold', ok=False)
+                assert 'CAN 3: missing 0x81 stop ACK' in line, line
 
             print('CASE: moving soft stop fences concurrent writes and holds measured position')
             emulator.reset(dynamic=True)
@@ -445,7 +451,8 @@ def main():
             with backend(executable, calibration) as p:
                 command(p, 'write')
                 emulator.drop_position_ack = {6}
-                command(p, 'stop_hold', ok=False)
+                _, line = command(p, 'stop_hold', ok=False)
+                assert 'CAN 6: missing A4 hold ACK' in line, line
                 values, _ = command(p, 'read')
                 assert values['stop_failed'] == '1' and values['control'] == '0'
                 command(p, 'arm', ok=False)
@@ -456,6 +463,13 @@ def main():
                 assert values['stop_failed'] == '0' and values['control'] == '1'
                 assert len(emulator.frames_for(0x81)) == releases, 'stale read released newly confirmed hold'
 
+            print('CASE: hold reports the measured protocol angle and tolerance')
+            emulator.reset()
+            with backend(executable, calibration) as p:
+                emulator.hold_angle_offset = {4: .25}
+                _, line = command(p, 'stop_hold', ok=False)
+                assert 'CAN 4: protocol angle 0.25 deg, target 0.00 deg, error 0.25 deg (limit 0.10 deg)' in line, line
+
             print('CASE: missing feedback cannot create a stop hold target')
             emulator.reset()
             with backend(executable, calibration) as p:
@@ -463,7 +477,8 @@ def main():
                 emulator.drop_feedback = {6}
                 time.sleep(.25)
                 sent = len(emulator.frames_for(0xa4))
-                command(p, 'stop_hold', ok=False)
+                _, line = command(p, 'stop_hold', ok=False)
+                assert 'CAN 6: missing or stale 0x92 angle' in line, line
                 assert len(emulator.frames_for(0xa4)) == sent
                 assert emulator.frames_for(0x81)
 

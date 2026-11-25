@@ -10,6 +10,7 @@ import time
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.time import Time
 from pi_arm_interfaces.msg import ExecutionState
 from pi_arm_interfaces.srv import ControlSession, ExecutionCommand, StopMotion
 from pi_arm_websocket.commands import CommandGateway
@@ -53,22 +54,40 @@ class Adapter:
             raise ExecutionError(2001, "等待期间检测到运动")
 
     async def stop(self):
-        await self.bridge.call_service("stop_motion", StopMotion.Request())
         before = self.bridge.state_snapshot()
-        stamp = before.hardware.stamp if before else None
+        reply = await self.bridge.call_service("stop_motion", StopMotion.Request())
+        # 硬件和执行服务共用 ROS 时间。只用这次应答以后采集的反馈核验停止。
+        cutoff = self.bridge.get_clock().now().nanoseconds
         deadline = time.monotonic() + 5.0
+        reason = "未收到本次停止后的硬件反馈"
         while time.monotonic() < deadline:
             state = self.bridge.state_snapshot()
-            if state and state.hardware.stamp != stamp:
+            if state and before and state.controller_instance_id != before.controller_instance_id:
+                raise ExecutionError(3006, "核验停止期间控制器已重启")
+            stamp = Time.from_msg(state.hardware.stamp).nanoseconds if state else None
+            if stamp is not None and stamp > cutoff:
                 hardware = state.hardware
-                if hardware.motion_stop_failed:
-                    raise ExecutionError(3006, "当前位置保持失败")
-                stationary = (len(hardware.motor_moving) == 6 and not any(hardware.motor_moving))
-                if (hardware.connected and len(hardware.motor_fresh) == 6 and all(hardware.motor_fresh) and stationary
-                        and state.task.status != 1 and not hardware.motion_stop_pending):
-                    return
+                cutoff = stamp
+                if not hardware.connected:
+                    reason = "硬件连接已断开"
+                elif len(hardware.motor_fresh) != 6 or len(hardware.motor_moving) != 6:
+                    reason = "六轴反馈不完整"
+                elif not all(hardware.motor_fresh):
+                    ids = [str(i) for i, fresh in zip(hardware.motor_ids, hardware.motor_fresh) if not fresh]
+                    reason = "电机反馈过期" + ("，CAN " + ", ".join(ids) if ids else "")
+                elif hardware.motion_stop_failed:
+                    reason = hardware.diagnostic or "驱动报告停止未确认"
+                elif hardware.motion_stop_pending:
+                    reason = "驱动仍在等待停止确认"
+                elif any(hardware.motor_moving):
+                    ids = [str(i) for i, moving in zip(hardware.motor_ids, hardware.motor_moving) if moving]
+                    reason = "电机仍在运动" + ("，CAN " + ", ".join(ids) if ids else "")
+                elif state.task.status == state.task.RUNNING:
+                    reason = "运动任务仍在退出"
+                else:
+                    return reply.message
             await asyncio.sleep(0.02)
-        raise ExecutionError(3006, "停止后未收到静止终态")
+        raise ExecutionError(3006, f"停止核验超时：{reason}")
 
     async def move(self, command, params, token):
         self.bridge.control_token = token

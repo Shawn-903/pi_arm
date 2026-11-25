@@ -352,6 +352,7 @@ hardware_interface::return_type PiArmSystem::read(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
   // backend 在内部协调 read() 与管理操作；控制循环直接读取后端快照。
+  const auto sample_stamp = node_->now();
   HardwareSample sample;
   if (!backend_->read(sample) || sample.positions_rad.size() != joint_names_.size() ||
     sample.velocities_rad_s.size() != joint_names_.size())
@@ -363,6 +364,7 @@ hardware_interface::return_type PiArmSystem::read(
   {
     std::lock_guard<std::mutex> sample_lock(sample_mutex_);
     latest_sample_ = std::move(sample);
+    latest_sample_stamp_ = sample_stamp;
   }
   return hardware_interface::return_type::OK;
 }
@@ -482,9 +484,11 @@ void PiArmSystem::create_management_service(
 void PiArmSystem::publish_hardware_state()
 {
   HardwareSample sample;
+  builtin_interfaces::msg::Time stamp;
   {
     std::lock_guard<std::mutex> lock(sample_mutex_);
     sample = latest_sample_;
+    stamp = latest_sample_stamp_;
   }
   if (!hardware_active_.load()) {
     // 停用后缓存失去实时性，发布时标为断连并清除新鲜度和运动标志。
@@ -495,8 +499,7 @@ void PiArmSystem::publish_hardware_state()
     std::fill(sample.motor_fresh.begin(), sample.motor_fresh.end(), false);
     sample.connected = false;
   }
-  auto message = make_hardware_state_message(
-    sample, joint_names_, backend_config_, node_->now());
+  auto message = make_hardware_state_message(sample, joint_names_, backend_config_, stamp);
   state_publisher_->publish(std::move(message));
 }
 

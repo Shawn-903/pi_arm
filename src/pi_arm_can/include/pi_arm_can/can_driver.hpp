@@ -103,10 +103,11 @@ public:
   std::uint64_t connection_generation() const noexcept {return connection_generation_.load();}
   std::string last_error() const;
 
-  bool hold_positions(const std::vector<PositionCommand> & commands, std::uint64_t generation);
+  bool hold_positions(
+    const std::vector<PositionCommand> & commands, std::uint64_t generation, std::string & detail);
   bool enqueue_position_batch(const std::vector<PositionCommand> & commands, std::uint64_t generation);
   // 清空待发位置命令，发送 0x81 释放位置闭环，并等待停止应答。
-  bool stop_motors(const std::vector<std::uint8_t> & motor_ids);
+  bool stop_motors(const std::vector<std::uint8_t> & motor_ids, std::string * detail = nullptr);
   // 提交停止请求，不在此等待应答；控制循环随后用 motion_stop_status() 查询确认。
   bool request_motor_stop(const std::vector<std::uint8_t> & motor_ids, bool retry_failed = false);
   MotionStopStatus motion_stop_status();

@@ -5,6 +5,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -23,6 +25,43 @@ namespace pi_arm_can
 {
 namespace
 {
+
+bool hold_feedback_confirmed(
+  const MotorState & state, const PositionCommand & target,
+  const std::chrono::steady_clock::time_point since, std::ostream * detail = nullptr)
+{
+  constexpr double tolerance_deg = 0.1;
+  constexpr std::size_t required_samples = 3;
+  if (state.position_ack_update <= since) {
+    if (detail) {*detail << "missing A4 hold ACK";}
+  } else if (state.angle_update <= since) {
+    if (detail) {*detail << "missing 0x92 angle feedback after A4";}
+  } else if (state.status1_update <= since) {
+    if (detail) {*detail << "missing 0x9A motor status after A4";}
+  } else if (state.status2_update <= since) {
+    if (detail) {*detail << "missing speed feedback after A4";}
+  } else if (state.error_state != 0 || (state.motor_state != 0x00 && state.motor_state != 0x30)) {
+    if (detail) {
+      *detail << "motor state " << static_cast<unsigned>(state.motor_state)
+              << ", error " << static_cast<unsigned>(state.error_state);
+    }
+  } else if (state.protocol_speed_dps != 0 || state.stationary_samples < required_samples) {
+    if (detail) {
+      *detail << "protocol speed " << state.protocol_speed_dps << " deg/s, stationary samples "
+              << state.stationary_samples << "/" << required_samples;
+    }
+  } else if (std::abs(state.protocol_angle_deg - target.protocol_angle_deg) > tolerance_deg) {
+    if (detail) {
+      *detail << std::fixed << std::setprecision(2) << "protocol angle " << state.protocol_angle_deg
+              << " deg, target " << target.protocol_angle_deg << " deg, error "
+              << std::abs(state.protocol_angle_deg - target.protocol_angle_deg)
+              << " deg (limit " << tolerance_deg << " deg)";
+    }
+  } else {
+    return true;
+  }
+  return false;
+}
 
 Opcode management_opcode(const ManagementOperation operation)
 {
@@ -336,61 +375,101 @@ bool CanDriver::enqueue_position_batch(
 }
 
 bool CanDriver::hold_positions(
-  const std::vector<PositionCommand> & commands, const std::uint64_t generation)
+  const std::vector<PositionCommand> & commands, const std::uint64_t generation, std::string & detail)
 {
   std::unique_lock<std::mutex> operation_lock(management_mutex_);
-  if (config_.read_only || commands.empty() || mode_.load() != DriverMode::MONITORING ||
-    generation != connection_generation_.load() ||
-    motion_stop_status() == MotionStopStatus::PENDING ||
-    motion_stop_status() == MotionStopStatus::FAILED) {return false;}
+  detail.clear();
+  if (config_.read_only || commands.empty()) {detail = "hold requires writable CAN and a target"; return false;}
+  if (generation != connection_generation_.load()) {detail = "CAN connection changed before hold"; return false;}
+  const auto stop_status = motion_stop_status();
+  if (stop_status == MotionStopStatus::PENDING || stop_status == MotionStopStatus::FAILED) {
+    detail = "previous motor stop is pending or unconfirmed";
+    return false;
+  }
   TxBatch batch;
   batch.generation = generation;
   batch.completion = std::make_shared<std::promise<bool>>();
   auto sent = batch.completion->get_future();
-  try {
-    for (const auto & command : commands) {
-      if (!validate_motor_id(command.motor_id)) {return false;}
+  for (const auto & command : commands) {
+    if (!validate_motor_id(command.motor_id)) {
+      detail = "unknown CAN ID " + std::to_string(command.motor_id);
+      return false;
+    }
+    try {
       batch.frames.push_back(make_position_command(command.motor_id,
         command.protocol_angle_deg, command.max_protocol_speed_dps));
+    } catch (const std::exception & error) {
+      detail = "CAN " + std::to_string(command.motor_id) + ": " + error.what();
+      return false;
     }
-  } catch (...) {return false;}
+  }
   // 位置保持与管理操作串行执行，直接提交刚采集的位置目标。
   auto expected = DriverMode::MONITORING;
-  if (!mode_.compare_exchange_strong(expected, DriverMode::EXCLUSIVE_MANAGEMENT)) {return false;}
+  if (!mode_.compare_exchange_strong(expected, DriverMode::EXCLUSIVE_MANAGEMENT)) {
+    detail = std::string("cannot send hold in CAN mode ") + to_string(expected);
+    return false;
+  }
   const auto since = std::chrono::steady_clock::now();
-  const bool transmitted = enqueue_batch(std::move(batch), true) &&
-    sent.wait_for(std::chrono::seconds(1)) == std::future_status::ready && sent.get();
+  if (!enqueue_batch(std::move(batch), true)) {
+    detail = "A4 hold batch could not be queued";
+  } else if (sent.wait_for(std::chrono::seconds(1)) != std::future_status::ready) {
+    detail = "A4 hold transmission timed out";
+  } else if (!sent.get()) {
+    detail = "A4 hold transmission failed";
+  }
   // Polling is paused in exclusive management. Resume it after transmission
   // so the fresh angle/status checks below can actually be satisfied.
   expected = DriverMode::EXCLUSIVE_MANAGEMENT;
   mode_.compare_exchange_strong(expected, DriverMode::MONITORING);
-  bool confirmed = false;
-  if (transmitted) {
+  if (detail.empty()) {
     std::unique_lock<std::shared_mutex> lock(state_mutex_);
-    confirmed = state_cv_.wait_for(lock, std::chrono::seconds(1), [&]() {
+    const bool ready = state_cv_.wait_for(lock, std::chrono::seconds(1), [&]() {
       if (generation != connection_generation_.load()) {return true;}
-      for (const auto & command : commands) {
-        const auto & s = states_.at(command.motor_id);
-        if (s.position_ack_update <= since || s.angle_update <= since || s.status1_update <= since || s.status2_update <= since ||
-          s.error_state != 0 || (s.motor_state != 0x00 && s.motor_state != 0x30) ||
-          s.protocol_speed_dps != 0 || s.stationary_samples < 3 ||
-          std::abs(s.protocol_angle_deg - command.protocol_angle_deg) > 0.1) {return false;}
-      }
-      return true;
+      return std::all_of(commands.begin(), commands.end(), [&](const auto & command) {
+        return hold_feedback_confirmed(states_.at(command.motor_id), command, since);
+      });
     });
+    if (!ready) {
+      std::ostringstream out;
+      out << "hold feedback timeout (1 s)";
+      for (const auto & command : commands) {
+        const auto & state = states_.at(command.motor_id);
+        std::ostringstream reason;
+        if (!hold_feedback_confirmed(state, command, since, &reason)) {
+          out << "; CAN " << static_cast<unsigned>(command.motor_id) << ": " << reason.str();
+        }
+      }
+      detail = out.str();
+    }
   }
-  confirmed = confirmed && generation == connection_generation_.load();
-  if (!confirmed) {
+  if (generation != connection_generation_.load()) {detail = "CAN connection changed during hold";}
+  if (!detail.empty()) {
     std::vector<std::uint8_t> ids;
     for (const auto & command : commands) {ids.push_back(command.motor_id);}
     stop_motors(ids);
+    return false;
   }
-  return confirmed;
+  return true;
 }
 
-bool CanDriver::stop_motors(const std::vector<std::uint8_t> & motor_ids)
+bool CanDriver::stop_motors(const std::vector<std::uint8_t> & motor_ids, std::string * detail)
 {
-  return request_motor_stop(motor_ids, true) && wait_for_motor_stop();
+  if (!request_motor_stop(motor_ids, true)) {
+    if (detail) {*detail = "0x81 stop request could not be submitted";}
+    return false;
+  }
+  if (wait_for_motor_stop()) {return true;}
+  if (detail) {
+    std::lock_guard<std::mutex> stop_lock(stop_mutex_);
+    std::shared_lock<std::shared_mutex> state_lock(state_mutex_);
+    *detail = "0x81 stop unconfirmed";
+    for (const auto id : motor_ids) {
+      if (states_.at(id).stop_ack_update <= motor_stop_requested_at_) {
+        *detail += "; CAN " + std::to_string(id) + ": missing 0x81 stop ACK";
+      }
+    }
+  }
+  return false;
 }
 
 bool CanDriver::request_motor_stop(

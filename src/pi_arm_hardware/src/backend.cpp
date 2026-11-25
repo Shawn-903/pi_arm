@@ -397,13 +397,12 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       std::any_of(motor_error.begin(), motor_error.end(), [](const bool value) {return value;});
     const auto stop_status = driver_->motion_stop_status();
     const bool stopping = stop_status == pi_arm_can::MotionStopStatus::PENDING;
-    const bool stop_failed = stop_status == pi_arm_can::MotionStopStatus::FAILED || stop_hold_failed_.load();
+    const auto hold_failure = std::atomic_load(&stop_hold_failure_);
+    const bool stop_failed = stop_status == pi_arm_can::MotionStopStatus::FAILED || hold_failure;
     sample.motion_stop_pending = stopping;
     sample.motion_stop_failed = stop_failed;
     if (stop_failed) {
-      sample.error_message = stop_hold_failed_.load() ?
-        "HOLD UNCONFIRMED: position holding could not be verified; retry Stop; motion is inhibited" :
-        "STOP UNCONFIRMED: retry Stop; motion is inhibited";
+      sample.error_message = hold_failure ? *hold_failure : "STOP UNCONFIRMED: retry Stop; motion is inhibited";
       sample.has_error.assign(kAxisCount, true);
     } else if (stopping) {
       sample.error_message = "waiting for motor stop acknowledgements";
@@ -498,20 +497,22 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
   }
   ++stop_hold_epoch_;
   const auto fail = [&](const std::string & message) {
-      stop_hold_failed_.store(true);
+      const auto failure = std::make_shared<const std::string>("HOLD UNCONFIRMED: " + message);
+      std::atomic_store(&stop_hold_failure_, failure);
       stop_hold_active_.store(false);
       ++stop_hold_epoch_;
       lock.unlock();
       // 保持条件失效时改走故障停止，并保留本次保持失败的结果。
       set_motion_armed(false, 0U);
-      return MotionArmResult{false, false, "HOLD UNCONFIRMED: " + message};
+      return MotionArmResult{false, false, *failure};
     };
   try {
     motion_write_gate_.disarm(0U);
+    std::string detail;
     if (driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::FAILED ||
       driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::PENDING)
     {
-      if (!driver_->stop_motors(motor_ids)) {return fail("previous stop is unconfirmed");}
+      if (!driver_->stop_motors(motor_ids, &detail)) {return fail(detail);}
     }
     // Purge and fence old controller batches BEFORE capturing the hold target.
     if (!driver_->set_mode(pi_arm_can::DriverMode::MONITORING)) {
@@ -527,10 +528,10 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       });
     if (all_off) {
       // 全部电机已关闭时确认停止应答，并保持关闭状态。
-      if (!driver_->stop_motors(motor_ids)) {return fail("disabled motor stop ACK missing");}
+      if (!driver_->stop_motors(motor_ids, &detail)) {return fail(detail);}
       normal_motion_sent_ = false;
       stop_hold_active_.store(false);
-      stop_hold_failed_.store(false);
+      std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
       ++stop_hold_epoch_;
       return {true, false, "motors remain disabled; no position hold enabled"};
     }
@@ -543,24 +544,32 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
     for (const auto & actuator : config_.actuators) {
       if (std::find(motor_ids.begin(), motor_ids.end(), actuator.motor_id) == motor_ids.end()) {continue;}
       const auto & state = snapshot.at(actuator.motor_id);
-      if (!state.angle_valid || !state.status1_valid || !state.status2_valid ||
-        !std::isfinite(state.protocol_angle_deg) ||
-        age_seconds(state.angle_update, now) > 0.1 || age_seconds(state.status2_update, now) > 0.1 ||
-        age_seconds(state.status1_update, now) > config_.state_stale_timeout_sec ||
-        state.error_state != 0 || (state.motor_state != 0x00U && state.motor_state != 0x30U))
+      const auto motor = "CAN " + std::to_string(actuator.motor_id) + ": ";
+      if (!state.angle_valid || !std::isfinite(state.protocol_angle_deg) ||
+        age_seconds(state.angle_update, now) > 0.1)
       {
-        return fail("fresh enabled, error-free motor feedback required");
+        return fail(motor + "missing or stale 0x92 angle at hold capture");
+      }
+      if (!state.status2_valid || age_seconds(state.status2_update, now) > 0.1) {
+        return fail(motor + "missing or stale speed feedback at hold capture");
+      }
+      if (!state.status1_valid || age_seconds(state.status1_update, now) > config_.state_stale_timeout_sec) {
+        return fail(motor + "missing or stale 0x9A motor status at hold capture");
+      }
+      if (state.error_state != 0 || (state.motor_state != 0x00U && state.motor_state != 0x30U)) {
+        return fail(motor + "motor state " + std::to_string(state.motor_state) +
+          ", error " + std::to_string(state.error_state));
       }
       commands.push_back({actuator.motor_id, state.protocol_angle_deg,
         std::max(1.0, std::floor(std::abs(output_velocity_to_protocol_dps(0.017453292519943295, actuator))))});
     }
-    if (stop_hold_active_.load() && !stop_hold_failed_.load()) {
+    if (stop_hold_active_.load() && !std::atomic_load(&stop_hold_failure_)) {
       return {true, false, "stop position already held"};  // 重复停止沿用已确认目标，保持固定参考。
     }
     // 用 A4 直接接替轨迹目标，使位置闭环保持连续；应答和新鲜静止反馈共同确认保持结果。
-    if (!driver_->hold_positions(commands, generation)) {return fail("captured position hold was not acknowledged/settled");}
+    if (!driver_->hold_positions(commands, generation, detail)) {return fail(detail);}
     normal_motion_sent_ = true;
-    stop_hold_failed_.store(false);
+    std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
     stop_hold_active_.store(true);
     ++stop_hold_epoch_;
     return {true, false, "motion stopped; captured encoder positions held"};
@@ -609,7 +618,8 @@ MotionArmResult RealBackend::set_motion_armed(
         commands.push_back({actuator.motor_id, state.protocol_angle_deg,
           std::max(1.0, std::floor(std::abs(output_velocity_to_protocol_dps(0.017453292519943295, actuator))))});
       }
-      if (!driver_->hold_positions(commands, motion_generation_.load())) {return {false, true, "current-position hold not confirmed"};}
+      std::string detail;
+      if (!driver_->hold_positions(commands, motion_generation_.load(), detail)) {return {false, true, detail};}
       normal_motion_sent_ = true;
     }
     motion_write_gate_.disarm(lease_id);
@@ -638,7 +648,7 @@ MotionArmResult RealBackend::set_motion_armed(
     return {false, false, "commissioning mode cannot arm normal controller writes"};
   }
   if (teaching_active_.load() || !config_.allow_real_control || !calibration_.valid || !control_permitted_.load() ||
-    reboot_reference_uncertain_.load() || stop_hold_failed_.load()) {
+    reboot_reference_uncertain_.load() || std::atomic_load(&stop_hold_failure_)) {
     return {false, false, "real-control prerequisites are not satisfied"};
   }
   const auto generation = feedback_generation_.load();
@@ -874,7 +884,7 @@ ManagementResult RealBackend::manage(
         driver_->mode() != pi_arm_can::DriverMode::MONITORING ||
         driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::PENDING ||
         driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::FAILED ||
-        stop_hold_failed_.load() || axis_test_stop_failed_)
+        std::atomic_load(&stop_hold_failure_) || axis_test_stop_failed_)
       {
         return {false, 2001, "clear errors requires idle writable CAN and no unconfirmed stop"};
       }
@@ -1009,8 +1019,9 @@ ManagementResult RealBackend::set_teaching(const bool enabled) noexcept
   }
   // Services are serialized by the auxiliary executor. The control loop is
   // disarmed; no old controller target can overwrite these captured targets.
-  if (!driver_->hold_positions(commands, generation)) {
-    return {false, 2002, "failed to confirm current-position hold; teaching remains active"};
+  std::string detail;
+  if (!driver_->hold_positions(commands, generation, detail)) {
+    return {false, 2002, "teaching remains active: " + detail};
   }
   {std::lock_guard<std::mutex> lock(motion_mutex_); normal_motion_sent_ = true;}
   teaching_active_.store(false);

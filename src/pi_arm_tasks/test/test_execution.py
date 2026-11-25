@@ -286,8 +286,18 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.adapter.moves), 1)
         with self.assertRaises(ExecutionError):
             await self.open()
+        retry = await self.engine.command("execution_stop", {})
+        self.assertFalse(retry["stop_confirmed"])
+        self.assertEqual(retry["message"], "hold failed")
         self.adapter.stop_failed = False
-        await self.engine.command("execution_stop", {})
+        count = self.adapter.stop_count
+        retry, duplicate = await asyncio.gather(
+            self.engine.command("execution_stop", {}), self.engine.command("execution_stop", {}))
+        self.assertEqual(retry, duplicate)
+        self.assertEqual(self.adapter.stop_count, count + 1)
+        self.assertTrue(retry["stop_confirmed"])
+        self.assertEqual((retry["code"], retry["message"]), (0, "停止已确认"))
+        self.assertFalse(self.store.get("runs", retry["run_id"])["stop_confirmed"])
         await self.open()
 
     async def test_heartbeat_and_controller_restart(self):

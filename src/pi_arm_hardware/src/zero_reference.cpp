@@ -19,7 +19,7 @@ ManagementResult RealBackend::set_zero_reference(
     return {false, 2001, "software zero requires commissioning mode and a confirmed physical reference pose"};
   }
   if (axis_test_active_ || motion_write_gate_.armed() || teaching_active_.load() ||
-    axis_test_stop_failed_ || stop_hold_failed_.load())
+    axis_test_stop_failed_ || std::atomic_load(&stop_hold_failure_))
   {
     return {false, 2003, "stop the active task and confirm holding before setting software zero"};
   }

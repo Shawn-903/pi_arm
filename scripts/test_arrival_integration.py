@@ -200,7 +200,7 @@ def main():
             for mode,code,message,releases in (
                     ('arm_failure',3001,'failed to arm motion',[]),
                     ('controller_reject',3001,'trajectory goal rejected',[(False,False),(False,False)]),
-                    ('retain_hold_failure',3003,'failed to retain position hold',[(False,True),(False,False)])):
+                    ('retain_hold_failure',3003,'failed to retain position hold: synthetic hold ACK loss',[(False,True),(False,False)])):
                 node.mode=mode;node.goal=None;node.positions=[0.]*6;node.armed=False;node.hold_failed=False
                 node.arm_requests.clear();node.events.clear()
                 time.sleep(.4)
@@ -262,6 +262,7 @@ def main():
                 else:
                     reply=await_future(node.stop.call_async(StopMotion.Request()))
                     assert reply.success == (mode!='hold_failure'),(mode,reply)
+                    if mode=='hold_failure':assert reply.message=='synthetic hold ACK loss',reply
                 wrapped=await_future(handle.get_result_async(),10);result=wrapped.result
                 assert node.controller_canceled.wait(5), f'{mode}: controller survived Stop'
                 time.sleep(.3)  # Include late result handling and the scope guard.
@@ -272,7 +273,8 @@ def main():
                     node.events[:cancel_index],(mode,node.events)
                 assert wrapped.status==(GoalStatus.STATUS_CANCELED if mode=='action_cancel' else
                                         GoalStatus.STATUS_ABORTED),(mode,wrapped)
-                if mode=='hold_failure':assert not result.success and result.code==3006,result
+                if mode=='hold_failure':
+                    assert not result.success and result.code==3006 and result.message=='synthetic hold ACK loss',result
                 elif mode=='hardware_fault':assert not result.success and result.code==3102,result
                 elif mode=='action_cancel':assert result.success,result
                 else:assert not result.success and result.code==3003,result

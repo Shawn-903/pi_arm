@@ -803,11 +803,15 @@ private:
 
   bool set_motion_armed(
     const bool armed, std::uint64_t lease_id, const std::string & stage,
-    double max_output_velocity = 0.0, bool hold_position = false)
+    double max_output_velocity = 0.0, bool hold_position = false, std::string * detail = nullptr)
   {
     // Serialize arm/release RPCs, including scope guards racing with Stop.
     std::lock_guard<std::mutex> gate_lock(motion_gate_mutex_);
-    if (armed && (stop_requested_.load() || shutting_down_.load())) {return false;}
+    const bool requested_hold = hold_position;
+    if (armed && (stop_requested_.load() || shutting_down_.load())) {
+      if (detail) {*detail = "stop or shutdown in progress";}
+      return false;
+    }
     if (!armed && stop_requested_.load()) {
       if (holds_position_on_stop(stop_reason_.load()) && lease_id != 0U) {
         lease_id = 0U;
@@ -819,12 +823,12 @@ private:
         hold_position = false;
       }
     }
-    if (!armed && lease_id == 0U) {stop_hold_confirmed_.store(false);}
     if (!motion_arm_client_->wait_for_service(
         std::chrono::duration<double>(operation_timeout_)))
     {
       RCLCPP_ERROR(
         get_logger(), "motion gate service unavailable at %s", stage.c_str());
+      if (detail) {*detail = "hardware motion service unavailable";}
       if (shutting_down_.load()) {shutdown_failed_.store(true);}
       return false;
     }
@@ -838,12 +842,15 @@ private:
       std::future_status::ready)
     {
       RCLCPP_ERROR(get_logger(), "motion gate timeout at %s", stage.c_str());
+      if (detail) {*detail = "hardware motion service response timed out";}
       motion_arm_client_->remove_pending_request(future);
       if (shutting_down_.load()) {shutdown_failed_.store(true);}
       return false;
     }
     const auto response = future.get();
+    if (detail) {*detail = response->message;}
     if (!response->success || response->armed != armed) {
+      if (detail && response->success) {*detail = "hardware motion gate returned an unexpected armed state";}
       RCLCPP_ERROR(
         get_logger(), "motion gate rejected at %s: success=%d armed=%d message=%s",
         stage.c_str(), response->success ? 1 : 0, response->armed ? 1 : 0,
@@ -855,7 +862,10 @@ private:
       get_logger(), "motion gate armed=%d lease=%llu at %s: %s",
       armed ? 1 : 0, static_cast<unsigned long long>(lease_id), stage.c_str(),
       response->message.c_str());
-    if (!armed && lease_id == 0U && hold_position) {stop_hold_confirmed_.store(true);}
+    if (requested_hold && !hold_position) {
+      if (detail) {*detail = "fault stop acknowledged; position hold NOT confirmed";}
+      return false;
+    }
     return true;
   }
 
@@ -1027,7 +1037,6 @@ private:
   void begin_task(const std::string & command)
   {
     stop_requested_.store(false);
-    stop_hold_confirmed_.store(false);
     stop_reason_.store(MotionStopReason::NONE);
     still_frames_.store(0);
     std::lock_guard<std::mutex> lock(state_mutex_);
@@ -1974,13 +1983,13 @@ private:
       }
       // Await/establish hold even when the action result wins the race with
       // the service callback. Repeated holds are idempotent in the backend.
-      if (holds_position_on_stop(reason)) {
-        set_motion_armed(false, 0U, "canceled/current_position_hold", 0.0, true);
-      }
+      std::string hold_detail;
       auto outcome = motion_stop_outcome(reason);
-      if (holds_position_on_stop(reason) && !stop_hold_confirmed_.load()) {
+      if (holds_position_on_stop(reason) &&
+        !set_motion_armed(false, 0U, "canceled/current_position_hold", 0.0, true, &hold_detail))
+      {
         outcome = {false, 3006, pi_arm_interfaces::msg::TaskState::FAILED,
-          "HOLD UNCONFIRMED: stop position could not be held; check feedback and retry Stop"};
+          hold_detail.c_str()};
       }
       result->success = outcome.success;
       result->code = outcome.code;
@@ -2020,10 +2029,11 @@ private:
       result->message = arrival_error("while holding");
       return abort_failed_action(handle, result);
     }
-    if (!set_motion_armed(false, active_task_id(), "trajectory/hold", 0.0, true)) {
+    std::string hold_detail;
+    if (!set_motion_armed(false, active_task_id(), "trajectory/hold", 0.0, true, &hold_detail)) {
       result->success = false;
       result->code = 3003;
-      result->message = "failed to retain position hold";
+      result->message = "failed to retain position hold: " + hold_detail;
       return abort_failed_action(handle, result);
     }
     if (stop_requested_.load() || handle->is_canceling()) {
@@ -2054,13 +2064,15 @@ private:
     }
   }
 
-  bool request_stop(const MotionStopReason reason, const std::string & expected_token = "")
+  bool request_stop(
+    const MotionStopReason reason, const std::string & expected_token = "", std::string * detail = nullptr)
   {
     // Block new claims until the hardware stop/hold and cancellation finish.
     std::lock_guard<std::mutex> command_lock(command_mutex_);
     if (!expected_token.empty() && expected_token != control_token_) {return true;}
     control_token_.clear();
     if (shutting_down_.load() && reason != MotionStopReason::NODE_SHUTDOWN) {
+      if (detail) {*detail = "controller is shutting down";}
       record_stop_reason(reason);
       return false;
     }
@@ -2068,7 +2080,11 @@ private:
     record_stop_reason(reason);
     const bool already_stopping = stop_requested_.exchange(true);
     const bool hold = holds_position_on_stop(stop_reason_.load());
-    const bool stopped = set_motion_armed(false, 0U, "stop_or_cancel", 0.0, hold);
+    bool stopped = set_motion_armed(false, 0U, "stop_or_cancel", 0.0, hold, detail);
+    if (stopped && reason == MotionStopReason::STOP_SERVICE && !hold) {
+      if (detail) {*detail = "fault stop acknowledged; position hold NOT confirmed";}
+      stopped = false;
+    }
     if (reason == MotionStopReason::NODE_SHUTDOWN) {shutdown_stop_ready_.store(true);}
     // A later hardware fault must override an earlier successful user hold.
     if (already_stopping && task_claimed_.load()) {return stopped;}
@@ -2095,26 +2111,8 @@ private:
     const std::shared_ptr<pi_arm_interfaces::srv::StopMotion::Request>,
     std::shared_ptr<pi_arm_interfaces::srv::StopMotion::Response> response)
   {
-    const bool stopped = request_stop(MotionStopReason::STOP_SERVICE);
-    response->success = stopped;
-    response->code = stopped ? 0 : 2002;
-    response->message = "HOLD UNCONFIRMED: check feedback and retry Stop";
-    if (stopped) {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      if (hardware_.teaching_active) {
-        response->message = "drag teaching remains active; position loop released";
-      } else if (!hardware_.motor_enabled.empty() &&
-        std::none_of(hardware_.motor_enabled.begin(), hardware_.motor_enabled.end(), [](bool v) {return v;}))
-      {
-        response->message = "motors remain disabled; no position hold enabled";
-      } else if (stop_hold_confirmed_.load()) {
-        response->message = "motion stopped; current position hold confirmed";
-      } else {
-        response->success = false;
-        response->code = 2002;
-        response->message = "fault stop acknowledged; position hold NOT confirmed";
-      }
-    }
+    response->success = request_stop(MotionStopReason::STOP_SERVICE, "", &response->message);
+    response->code = response->success ? 0 : 2002;
   }
 
   double hardware_timeout_;
@@ -2162,7 +2160,6 @@ private:
   std::atomic_bool shutting_down_{false};
   std::atomic_bool shutdown_stop_ready_{false};
   std::atomic_bool shutdown_failed_{false};
-  std::atomic_bool stop_hold_confirmed_{false};
   std::atomic_bool preview_active_{false};
   rclcpp::Service<pi_arm_interfaces::srv::PreviewMotion>::SharedPtr preview_service_;
   rclcpp::Client<moveit_msgs::srv::GetPositionIK>::SharedPtr ik_client_;

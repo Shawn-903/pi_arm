@@ -28,6 +28,7 @@ class Engine:
         self.closed_connections = set()
         self.stop_epoch = 0
         self.stop_unconfirmed = False
+        self.idle_stop_task = None
         self.last = {}
         self.lock = asyncio.Lock()
         self.heartbeat_timeout = heartbeat_timeout
@@ -95,14 +96,11 @@ class Engine:
                         if identifier not in (self.last.get("run_id"), self.last.get("session_id")):
                             raise ExecutionError(3101, "本次运行已经结束")
                         return self.state()
-                    self.stop_epoch += 1
-                    self.stop_unconfirmed = True
-                    await self.adapter.stop()
-                    self.stop_unconfirmed = False
-                    if self.last:
-                        self.last["stop_confirmed"] = True
-                        await self.db("put", "runs", self.last)
-                    return dict(self.state(), stop_confirmed=True)
+                    if self.idle_stop_task is None or self.idle_stop_task.done():
+                        self.stop_epoch += 1
+                        self.stop_unconfirmed = True
+                        self.idle_stop_task = asyncio.create_task(self._stop_idle())
+                    return await asyncio.shield(self.idle_stop_task)
                 raise ExecutionError(3101, "没有可控制的运行")
             if params.get("session_id"):
                 self.owned(params, connection)
@@ -521,6 +519,15 @@ class Engine:
         run.gate.set()
         if self.active is run:
             self.active = None
+
+    async def _stop_idle(self):
+        try:
+            message = await self.adapter.stop()
+        except Exception as error:
+            return dict(self.state(), stop_confirmed=False,
+                        code=getattr(error, "code", 3006), message=str(error))
+        self.stop_unconfirmed = False
+        return dict(self.state(), stop_confirmed=True, code=0, message=message or "停止已确认")
 
     async def stop(self, run, message, code=0):
         run.abort.set()

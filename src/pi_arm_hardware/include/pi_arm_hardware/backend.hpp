@@ -169,7 +169,7 @@ private:
   double output_speed_limit_rad_s_{0.08726646259971647};
   bool normal_motion_sent_{false};
   std::atomic_bool stop_hold_active_{false};
-  std::atomic_bool stop_hold_failed_{false};
+  std::shared_ptr<const std::string> stop_hold_failure_;
   std::atomic_uint64_t stop_hold_epoch_{1U};
   using MotorSnapshot = std::unordered_map<std::uint8_t, pi_arm_can::MotorState>;
   bool axis_test_raw_ready(bool require_still, MotorSnapshot * feedback = nullptr) const;
