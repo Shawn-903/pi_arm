@@ -50,6 +50,20 @@ def main():
                 '!document.querySelector("[data-step-axis]").disabled'
             )
             assert "0.20" in page.locator('[data-step-feedback="1"]').inner_text()
+            checked = page.evaluate("""() => {
+              const bounds = [[-180,180],[-100.7,100.7],[-85.6,85.6],[-30,30],[-60,60],[-180,180]];
+              fake.model = {hold_tolerance_deg: 0.5, joint_roundoff_deg: 0.0000000573,
+                joints: bounds.map((limits_deg,i) => ({name:fake.joint_names[i],limits_deg}))};
+              fake.current_joint_angles[2] = -85.602;
+              handleMessage(fake); copyCurrentTargets();
+              const limited = document.getElementById('target3').valueAsNumber;
+              fake.current_joint_angles[2] = -86.2;
+              document.getElementById('target1').value = '17';
+              handleMessage(fake); copyCurrentTargets();
+              return [limited, document.getElementById('target1').valueAsNumber];
+            }""")
+            assert checked == [-85.6, 17]
+            assert not any(row["cmd"] in ("move", "motor_move", "step_move") for row in sent)
             for confirmed in (False, True):
                 page.locator("#globalStop").click()
                 page.wait_for_function("pending.size===1")

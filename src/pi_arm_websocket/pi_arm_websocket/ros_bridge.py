@@ -49,9 +49,11 @@ class RosBridge(Node):
         self.hardware_type = str(self.get_parameter("hardware_type").value)
         self.declare_parameter('points_file', '')
         self.declare_parameter('frame_model_file', str(Path(get_package_share_directory('pi_arm_description')) / 'urdf/pi_arm.urdf.xacro'))
+        self.declare_parameter('joint_limits_file', str(Path(get_package_share_directory('pi_arm_moveit_config')) / 'config/joint_limits.yaml'))
         self.points = PointStore(str(self.get_parameter('points_file').value) or str(Path.home() / '.local/share/pi_arm' / f'points-{self.hardware_type}.json'))
         self.frame_model = FrameModel(str(self.get_parameter('frame_model_file').value),
-                                      list(self.get_parameter('joint_names').value))
+                                      list(self.get_parameter('joint_names').value),
+                                      self.get_parameter('joint_limits_file').value)
         self.read_only = bool(self.get_parameter("read_only").value)
         self.commissioning = bool(self.get_parameter("commissioning").value)
         self.presets = PosePresets(str(self.get_parameter("calibration_file").value), self.hardware_type)

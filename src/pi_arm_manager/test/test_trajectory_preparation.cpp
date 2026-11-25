@@ -102,6 +102,22 @@ TEST_F(TrajectoryPreparation, RejectsUnrepresentableSpeedAndOutOfRangeOutput)
   EXPECT_THROW(prepare(), std::runtime_error);
 }
 
+TEST_F(TrajectoryPreparation, ChecksOutputAtTheInstantAClippedJointReentersItsRange)
+{
+  pi_arm_transmission::Matrix6 gain{};
+  pi_arm_transmission::CableKinematics(parameters).jacobian({}, gain);
+  const double initial_output = -gain[2][1];
+  parameters.output_limits[2] = {initial_output - 0.005, initial_output + 0.005};
+  const pi_arm_transmission::CableKinematics cable(parameters);
+  add_point({0.0, 0.0, initial_output / gain[2][2], 0.0, 0.0, 0.0}, 1.0);
+  std::vector<double> start(6, 0.0);
+  start[1] = -1.02;
+  EXPECT_THROW(pi_arm_manager::retime_trajectory(
+    trajectory, start, limits, cable, ratios, 0.1), std::runtime_error);
+  start[1] = -1.0;
+  EXPECT_NO_THROW(pi_arm_manager::retime_trajectory(trajectory, start, limits, cable, ratios, 0.1));
+}
+
 TEST_F(TrajectoryPreparation, RejectsEmptyMalformedAndBackwardsTrajectories)
 {
   EXPECT_THROW(prepare(), std::runtime_error);
@@ -109,6 +125,20 @@ TEST_F(TrajectoryPreparation, RejectsEmptyMalformedAndBackwardsTrajectories)
   EXPECT_THROW(prepare(), std::runtime_error);
   trajectory.points.front().positions.push_back(0.0);
   add_point(std::vector<double>(6, 0.0), 0.05);
+  EXPECT_THROW(prepare(), std::runtime_error);
+}
+
+TEST_F(TrajectoryPreparation, ValidatesTimeBeforeConvertingToRosDuration)
+{
+  add_point(std::vector<double>(6), 0.0);
+  EXPECT_NO_THROW(prepare());
+  EXPECT_THROW(pi_arm_manager::trajectory_duration(2147483648.0), std::runtime_error);
+  EXPECT_THROW(pi_arm_manager::trajectory_duration(INFINITY), std::runtime_error);
+  const auto first = trajectory.points.front();
+  trajectory.points.push_back(first);
+  EXPECT_THROW(prepare(), std::runtime_error);
+  trajectory.points.resize(1);
+  trajectory.points[0].time_from_start.sec = -1;
   EXPECT_THROW(prepare(), std::runtime_error);
 }
 

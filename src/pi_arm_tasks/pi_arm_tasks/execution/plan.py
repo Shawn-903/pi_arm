@@ -1,7 +1,9 @@
 """校验程序并展开为有限步骤。"""
 
 from copy import deepcopy
-import math
+import sys
+
+from pi_arm_websocket.motion_limits import MOVEL_LIMITS, check_movel_parameter, check_trajectory_duration
 
 MOTIONS = {
     "move",
@@ -18,7 +20,7 @@ MAX_STEPS = 10000
 
 
 def number(value, label, *, positive=False):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max:
         raise ValueError(f"{label} 必须是有限数字")
     if positive and value <= 0:
         raise ValueError(f"{label} 必须大于零")
@@ -47,6 +49,9 @@ def validate_motion(command, params):
         for field in ("max_speed", "vel", "angular_vel"):
             if field in params and params[field] > 10:
                 raise ValueError("关节和角速度上限为 10 度/秒")
+        if command == "movel":
+            for field in MOVEL_LIMITS:
+                check_movel_parameter(field, params[field])
     elif command == "step_move":
         space = params.get("space")
         if space not in ("joint", "position", "orientation"):
@@ -69,6 +74,7 @@ def validate_motion(command, params):
             vector(row, "targets")
         if type(params.get("dt")) is not int or params["dt"] <= 0:
             raise ValueError("dt 必须为正整数毫秒")
+        check_trajectory_duration(len(targets), params["dt"])
     elif command == "output_move":
         vector(params.get("targets"), "targets")
     elif command == "motor_move":

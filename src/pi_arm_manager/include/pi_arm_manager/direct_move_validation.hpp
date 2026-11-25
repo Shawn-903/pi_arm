@@ -41,7 +41,7 @@ inline double direct_hold_position(const std::string & name, const JointLimits &
 {
   using pi_arm_transmission::kHoldToleranceDeg;
   using pi_arm_transmission::kHoldToleranceRad;
-  if (measured < bounds.lower - kHoldToleranceRad || measured > bounds.upper + kHoldToleranceRad) {
+  if (!pi_arm_transmission::within_joint_bounds(measured, bounds.lower, bounds.upper, kHoldToleranceRad)) {
     std::ostringstream message;
     message.precision(17);
     message << "direct_move cannot hold " << name << " at " << measured
@@ -68,8 +68,7 @@ inline void validate_direct_positions(
     }
     const auto & bounds = found->second;
     const double tolerance = feedback ? bounds.feedback_tolerance : 0.0;
-    if (!std::isfinite(positions[i]) || positions[i] < bounds.lower - tolerance ||
-      positions[i] > bounds.upper + tolerance)
+    if (!pi_arm_transmission::within_joint_bounds(positions[i], bounds.lower, bounds.upper, tolerance))
     {
       std::ostringstream message;
       message.precision(17);
@@ -79,6 +78,27 @@ inline void validate_direct_positions(
       throw std::runtime_error(message.str());
     }
   }
+}
+
+inline std::vector<double> complete_joint_target(
+  const std::map<std::string, JointLimits> & limits, const std::vector<std::string> & names,
+  const std::vector<double> & measured, const std::vector<std::string> & selected,
+  const std::vector<double> & requested)
+{
+  validate_direct_positions(limits, names, measured, "start", true);
+  auto target = measured;
+  for (size_t i = 0; i < names.size(); ++i) {
+    const auto & bound = limits.at(names[i]);
+    const auto it = std::find(selected.begin(), selected.end(), names[i]);
+    target[i] = it == selected.end() ? direct_hold_position(names[i], bound, measured[i]) :
+      requested.at(std::distance(selected.begin(), it));
+  }
+  validate_direct_positions(limits, names, target, "target/hold");
+  for (size_t i = 0; i < names.size(); ++i) {
+    const auto & bound = limits.at(names[i]);
+    target[i] = std::clamp(target[i], bound.lower, bound.upper);
+  }
+  return target;
 }
 
 }  // namespace pi_arm_manager

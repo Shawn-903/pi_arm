@@ -9,7 +9,6 @@
     commissioning: "方向测试",
   };
   const role = document.getElementById("viewRole");
-  const limits = [null, null, null, null, null, null];
   const names = [
     "joint_01",
     "joint_02",
@@ -168,8 +167,8 @@
       const i = Number(el.dataset.overviewAxis),
         q = state?.current_joint_angles?.[i];
       const bounds = state?.model?.joints?.[i]?.limits_deg;
-      if (bounds) {
-        limits[i] = Math.max(...bounds.map(Math.abs));
+      const bounded = bounds?.length === 2 && bounds.every(Number.isFinite) && bounds[0] < bounds[1];
+      if (bounded) {
         el.querySelector('header>span').textContent = `${bounds[0].toFixed(1)}～${bounds[1].toFixed(1)}°`;
         el.title = state.model.joints[i].name;
         for (const prefix of ['target', 'multiJoint']) {
@@ -179,12 +178,13 @@
       }
       const usable = valid && number(q);
       el.classList.toggle("unavailable", !usable);
-      el.classList.toggle("warn", usable && limits[i] !== null && Math.abs(q) > limits[i]);
+      const roundoff = state?.model?.joint_roundoff_deg || 0;
+      el.classList.toggle("warn", usable && bounded && (q < bounds[0] - roundoff || q > bounds[1] + roundoff));
       el.querySelector(".joint-value>span").textContent = usable
         ? q.toFixed(2)
         : "--";
-      el.querySelector(".angle-track>span").style.left = usable && limits[i]
-        ? `${Math.max(0, Math.min(100, 50 + (q / limits[i]) * 50))}%`
+      el.querySelector(".angle-track>span").style.left = usable && bounded
+        ? `${Math.max(0, Math.min(100, 100 * (q - bounds[0]) / (bounds[1] - bounds[0])))}%`
         : "50%";
     });
     const task = fresh ? state.task : null;

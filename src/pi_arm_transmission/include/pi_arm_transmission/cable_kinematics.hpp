@@ -40,6 +40,10 @@ public:
   KinematicsStatus check_output_position_limits(
     const Vector6 & output_position_rad) const noexcept;
 
+  // 校验关节线性插值在整段经过的输出轴范围，包括腕部绳索的内部极值。
+  KinematicsStatus check_joint_segment_output_limits(
+    const Vector6 & start, const Vector6 & end) const noexcept;
+
   // 将关节反馈容差经绳索耦合传播到输出轴范围；目标使用上方的标准限位检查。
   // 反解后由调用方继续检查关节限位。
   KinematicsStatus check_output_feedback_limits(

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "pi_arm_transmission/config_loader.hpp"
+#include "pi_arm_transmission/joint_command_limits.hpp"
 
 namespace pi_arm_hardware
 {
@@ -110,13 +111,14 @@ void MockBackend::activate()
   const bool all_enabled = std::all_of(
     sample_.motor_enabled.begin(), sample_.motor_enabled.end(), [](bool value) {return value;});
   sample_.driver_mode = all_enabled ? "CONTROL" : "MONITORING";
-  sample_.control_permitted = all_enabled && !sample_.teaching_active;
+  sample_.control_permitted = all_enabled && !sample_.teaching_active && !sample_.rejected_motion_lease;
 }
 
 void MockBackend::deactivate() noexcept
 {
   std::lock_guard<std::mutex> lock(mutex_);
   active_ = false;
+  mock_lease_ = 0U;
   sample_.connected = false;
   sample_.control_permitted = false;
   sample_.driver_mode = configured_ ? "MONITORING" : "OFFLINE";
@@ -133,6 +135,9 @@ void MockBackend::cleanup() noexcept
   std::lock_guard<std::mutex> lock(mutex_);
   active_ = false;
   configured_ = false;
+  mock_lease_ = 0U;
+  sample_.rejected_motion_lease = 0U;
+  sample_.error_message.clear();
   sample_.connected = false;
   sample_.control_permitted = false;
   sample_.driver_mode = "OFFLINE";
@@ -168,18 +173,29 @@ bool MockBackend::write(
   }
 
   if (hold_mock_current_) {return true;}
+  const auto reject = [&](const std::string & reason) {
+      sample_.error_message = reason;
+      sample_.rejected_motion_lease = mock_lease_;
+      mock_lease_ = 0U;
+      sample_.control_permitted = false;
+      hold_current();
+      return true;
+    };
   pi_arm_transmission::Vector6 joint_positions{};
   pi_arm_transmission::Vector6 joint_velocities{};
   for (std::size_t index = 0; index < kAxisCount; ++index) {
     if (!std::isfinite(positions_rad[index]) || !std::isfinite(velocities_rad_s[index])) {
-      return false;
+      return reject("轨迹采样含有无效的关节角或速度");
     }
-    if (positions_rad[index] < config_.joint_lower_limits_rad[index] ||
-      positions_rad[index] > config_.joint_upper_limits_rad[index])
+    const auto lower = config_.joint_lower_limits_rad[index];
+    const auto upper = config_.joint_upper_limits_rad[index];
+    if (!pi_arm_transmission::valid_interpolated_position(positions_rad[index],
+      mock_lease_ ? mock_start_[index] : sample_.positions_rad[index], lower, upper,
+      config_.joint_feedback_tolerances_rad[index]))
     {
-      return false;
+      return reject("J" + std::to_string(index + 1) + " 轨迹采样越界");
     }
-    joint_positions[index] = positions_rad[index];
+    joint_positions[index] = std::clamp(positions_rad[index], lower, upper);
     joint_velocities[index] = clamp_joint_velocity(
       velocities_rad_s[index], config_.joint_velocity_limits_rad_s[index], index);
   }
@@ -195,43 +211,40 @@ bool MockBackend::write(
     return true;
   }
 
-  auto status = kinematics_.joint_to_output_position(joint_positions, output_positions_rad_);
+  pi_arm_transmission::Vector6 outputs{}, output_velocities{};
+  auto status = kinematics_.joint_to_output_position(joint_positions, outputs);
   if (!status) {
-    sample_.error_message = pi_arm_transmission::to_string(status.error);
-    return false;
+    return reject(pi_arm_transmission::to_string(status.error));
   }
-  status = kinematics_.check_output_position_limits(output_positions_rad_);
+  status = kinematics_.check_output_position_limits(outputs);
   if (!status) {
     const std::size_t index = status.axis - 1U;
     const auto & limit = kinematics_.parameters().output_limits[index];
-    sample_.error_message =
-      "output-shaft limit exceeded at motor_0" + std::to_string(status.axis) +
+    return reject("output-shaft limit exceeded at motor_0" + std::to_string(status.axis) +
       ": value=" + std::to_string(status.value) + " rad, limit=[" +
       std::to_string(limit.lower_position_rad) + "," +
-      std::to_string(limit.upper_position_rad) + "] rad";
-    return false;
+      std::to_string(limit.upper_position_rad) + "] rad");
   }
   status = kinematics_.joint_to_output_velocity(
-    joint_positions, joint_velocities, output_velocities_rad_s_);
+    joint_positions, joint_velocities, output_velocities);
   if (!status) {
-    sample_.error_message = pi_arm_transmission::to_string(status.error);
-    return false;
+    return reject(pi_arm_transmission::to_string(status.error));
   }
 
   pi_arm_transmission::Vector6 recovered_positions{};
-  status = kinematics_.output_to_joint_position(output_positions_rad_, recovered_positions);
+  status = kinematics_.output_to_joint_position(outputs, recovered_positions);
   if (!status) {
-    sample_.error_message = pi_arm_transmission::to_string(status.error);
-    return false;
+    return reject(pi_arm_transmission::to_string(status.error));
   }
   pi_arm_transmission::Vector6 recovered_velocities{};
   status = kinematics_.output_to_joint_velocity(
-    recovered_positions, output_velocities_rad_s_, recovered_velocities);
+    recovered_positions, output_velocities, recovered_velocities);
   if (!status) {
-    sample_.error_message = pi_arm_transmission::to_string(status.error);
-    return false;
+    return reject(pi_arm_transmission::to_string(status.error));
   }
 
+  output_positions_rad_ = outputs;
+  output_velocities_rad_s_ = output_velocities;
   sample_.positions_rad = to_vector(recovered_positions);
   sample_.velocities_rad_s = to_vector(recovered_velocities);
   sample_.kinematics_valid = true;
@@ -318,7 +331,7 @@ ManagementResult MockBackend::manage(
     const bool all_enabled = std::all_of(
       sample_.motor_enabled.begin(), sample_.motor_enabled.end(), [](bool value) {return value;});
     sample_.driver_mode = all_enabled ? "CONTROL" : "MONITORING";
-    sample_.control_permitted = all_enabled && !sample_.teaching_active;
+    sample_.control_permitted = all_enabled && !sample_.teaching_active && !sample_.rejected_motion_lease;
   }
   return {true, 0, "mock management operation applied"};
 }
@@ -336,7 +349,8 @@ ManagementResult MockBackend::set_teaching(const bool enabled) noexcept
   }
   hold_mock_current_ = true;
   sample_.teaching_active = enabled;
-  sample_.control_permitted = !enabled && std::all_of(sample_.motor_enabled.begin(), sample_.motor_enabled.end(),
+  sample_.control_permitted = !enabled && !sample_.rejected_motion_lease &&
+    std::all_of(sample_.motor_enabled.begin(), sample_.motor_enabled.end(),
     [](bool value) {return value;});
   aggregate_mock_motor_state_to_joints(sample_, kinematics_.parameters().swap_wrist_channels);
   return {true, 0, enabled ? "mock drag teaching active" : "mock holding current pose"};
@@ -361,17 +375,35 @@ MotionArmResult MockBackend::set_motion_armed(
     max_output_velocity > 0.17453292519943295)))) {
     return {false, false, "invalid output speed limit"};
   }
-  if (armed) {hold_mock_current_ = false;}
-  if (!armed && hold_position && lease_id == 0U) {
-    hold_mock_current_ = true;
-    output_velocities_rad_s_ = {};
-    std::fill(sample_.velocities_rad_s.begin(), sample_.velocities_rad_s.end(), 0.0);
-    std::fill(sample_.in_motion.begin(), sample_.in_motion.end(), false);
-    std::fill(sample_.motor_in_motion.begin(), sample_.motor_in_motion.end(), false);
+  if (armed) {
+    if (sample_.rejected_motion_lease) {return {false, false, sample_.error_message};}
+    if (mock_lease_) {return {false, true, "motion lease already armed"};}
+    mock_lease_ = lease_id;
+    std::copy(sample_.positions_rad.begin(), sample_.positions_rad.end(), mock_start_.begin());
+    hold_mock_current_ = false;
+  } else {
+    if (lease_id && mock_lease_ && lease_id != mock_lease_) {
+      return {false, true, "motion lease does not match the active lease"};
+    }
+    mock_lease_ = 0;
   }
-  // Mock has no CAN write boundary; accept the manager handshake without
-  // changing its existing deterministic command behavior.
+  if (!armed && hold_position && lease_id == 0U) {
+    hold_current();
+    sample_.rejected_motion_lease = 0;
+    sample_.error_message.clear();
+    sample_.control_permitted = !sample_.teaching_active && std::all_of(
+      sample_.motor_enabled.begin(), sample_.motor_enabled.end(), [](bool value) {return value;});
+  }
   return {true, armed, armed ? "mock motion lease accepted" : "mock motion lease released"};
+}
+
+void MockBackend::hold_current()
+{
+  hold_mock_current_ = true;
+  output_velocities_rad_s_ = {};
+  std::fill(sample_.velocities_rad_s.begin(), sample_.velocities_rad_s.end(), 0.0);
+  std::fill(sample_.in_motion.begin(), sample_.in_motion.end(), false);
+  std::fill(sample_.motor_in_motion.begin(), sample_.motor_in_motion.end(), false);
 }
 
 }  // namespace pi_arm_hardware

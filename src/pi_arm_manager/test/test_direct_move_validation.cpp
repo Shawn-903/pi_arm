@@ -53,7 +53,8 @@ TEST(DirectMoveValidation, ValidatesUnselectedHoldJointAtFullPrecision)
   const double boundary = limits.at("joint_02").upper;
   EXPECT_NO_THROW(validate_direct_positions(
     limits, {"joint_01", "joint_02"}, {0.0, boundary}, "start/hold"));
-  const double outside = std::nextafter(boundary, std::numeric_limits<double>::infinity());
+  const double outside = std::nextafter(boundary + pi_arm_transmission::kJointRoundoffRad,
+    std::numeric_limits<double>::infinity());
   try {
     validate_direct_positions(limits, {"joint_01", "joint_02"}, {0.0, outside}, "start/hold");
     FAIL() << "Out-of-limit hold position must fail before arming";
@@ -61,7 +62,7 @@ TEST(DirectMoveValidation, ValidatesUnselectedHoldJointAtFullPrecision)
     const std::string message = error.what();
     EXPECT_NE(message.find("start/hold"), std::string::npos);
     EXPECT_NE(message.find("joint_02"), std::string::npos);
-    EXPECT_NE(message.find("1.757546556758"), std::string::npos);
+    EXPECT_NE(message.find("limits=["), std::string::npos);
   }
 }
 
@@ -85,6 +86,24 @@ TEST(DirectMoveValidation, InterpolationUsesNearbyFeedbackWithinTheHoldAllowance
     EXPECT_TRUE(valid(86.5, 87.0));
     EXPECT_FALSE(valid(87.01, 87.0));
     EXPECT_FALSE(valid(88.61, 88.7));
+  }
+}
+
+TEST(DirectMoveValidation, DegreeEndpointsAndPartialTargetsUseTheExactModelBounds)
+{
+  const double endpoint = 1.047197551;
+  const std::vector<std::string> names{"wrist", "elbow"};
+  const std::map<std::string, JointLimits> limits{
+    {"wrist", {-endpoint, endpoint}}, {"elbow", {-1.0, 1.0, 0.1, 0.2, 0.05}}};
+  for (const double sign : {-1.0, 1.0}) {
+    const auto target = pi_arm_manager::complete_joint_target(limits, names, {0, sign * 1.001},
+      {"wrist"}, {sign * M_PI / 3});
+    EXPECT_DOUBLE_EQ(target[0], sign * endpoint);
+    EXPECT_DOUBLE_EQ(target[1], sign);
+    EXPECT_THROW(pi_arm_manager::complete_joint_target(limits, names, {0, 0},
+      {"wrist"}, {sign * (endpoint + 2e-9)}), std::runtime_error);
+    EXPECT_THROW(pi_arm_manager::complete_joint_target(limits, names, {0, sign * 1.02},
+      {"wrist"}, {0}), std::runtime_error);
   }
 }
 

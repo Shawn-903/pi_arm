@@ -649,8 +649,7 @@ function updateState(state) {
     state.kinematics_valid &&
     state.current_joint_angles.every(Number.isFinite)
   ) {
-    copyCurrentTargets();
-    targetsInitialized = true;
+    targetsInitialized = copyCurrentTargets(true);
   }
 }
 
@@ -1033,21 +1032,43 @@ function readPositiveFloat(id) {
   return value;
 }
 
-function copyCurrentTargets() {
+function copyCurrentTargets(initial = false) {
   const angles = lastState?.current_joint_angles;
+  const model = lastState?.model;
   if (
     !angles ||
     angles.length !== MOTOR_COUNT ||
-    !angles.every(Number.isFinite)
+    !angles.every(Number.isFinite) || !lastState.kinematics_valid ||
+    Date.now() - lastStateAt >= 1500 || !lastState.joint_fresh?.every(Boolean) ||
+    lastState.joint_fresh.length !== MOTOR_COUNT || model?.joints?.length !== MOTOR_COUNT
   ) {
     log("读取失败：当前角度不可用");
-    return;
+    return false;
   }
-  angles.forEach((angle, index) => {
-    // Preserve feedback precision, particularly near a joint limit.
-    document.getElementById(`target${index + 1}`).value = angle.toFixed(3);
-    document.getElementById(`multiJoint${index + 1}`).value = angle.toFixed(3);
+  const targets = [];
+  const corrected = [];
+  for (const [index, angle] of angles.entries()) {
+    const bounds = model.joints[index].limits_deg;
+    if (!bounds?.every(Number.isFinite) || bounds.length !== 2 || bounds[0] >= bounds[1]) return false;
+    const target = Math.min(bounds[1], Math.max(bounds[0], angle));
+    if (Math.abs(target - angle) > (model.joint_roundoff_deg || 0)) {
+      if (!Number.isFinite(model.hold_tolerance_deg) ||
+          Math.abs(target - angle) > model.hold_tolerance_deg) {
+        log(`J${index + 1} 当前为 ${angle.toFixed(6)}°，请手工指定限位内的目标`);
+        if (initial !== true) return false;
+        targets.push(angle);
+        continue;
+      }
+      corrected.push(`J${index + 1} ${angle.toFixed(6)}° → ${target}°`);
+    }
+    targets.push(Math.min(bounds[1], Math.max(bounds[0], Number(target.toFixed(6)))));
+  }
+  targets.forEach((angle, index) => {
+    document.getElementById(`target${index + 1}`).value = String(angle);
+    document.getElementById(`multiJoint${index + 1}`).value = String(angle);
   });
+  if (corrected.length) log("已将编辑目标取至关节限位：" + corrected.join("，"));
+  return true;
 }
 
 function moveSingleTargets() {

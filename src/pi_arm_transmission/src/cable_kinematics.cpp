@@ -287,6 +287,49 @@ KinematicsStatus CableKinematics::check_output_position_limits(
   return KinematicsStatus::success();
 }
 
+KinematicsStatus CableKinematics::check_joint_segment_output_limits(
+  const Vector6 & start, const Vector6 & end) const noexcept
+{
+  Vector6 output{};
+  for (const auto * endpoint : {&start, &end}) {
+    auto status = joint_to_output_position(*endpoint, output);
+    if (!status) {return status;}
+    status = check_output_position_limits(output);
+    if (!status) {return status;}
+  }
+  // 腕部输出为 a*sin(q) + b*J2。导数为零时可能超过两端，其余输出均为线性。
+  const double delta_j2 = end[1] - start[1];
+  for (const size_t motor : {3U, 4U}) {
+    const size_t joint = motor == 3 ? motor4_joint_ : motor5_joint_;
+    const double a = motor == 3 ? axis4_self_gain_ : axis5_self_gain_;
+    const double b = motor == 3 ? axis4_coupling_gain_ : axis5_coupling_gain_;
+    const double dq = end[joint] - start[joint];
+    if (dq == 0.0) {continue;}
+    const double cosine = -b * delta_j2 / (a * dq);
+    if (std::abs(cosine) >= 1.0) {continue;}
+    const double phase = std::acos(cosine);
+    const double lower = std::min(start[joint], end[joint]);
+    const double upper = std::max(start[joint], end[joint]);
+    const auto & limit = parameters_.output_limits[motor];
+    for (const double root : {-phase, phase}) {
+      // 同一相位的极值只随 J2 线性变化，因此只需检查段内首末两个。
+      constexpr double period = 2.0 * M_PI;
+      const double first = std::ceil((lower - root) / period);
+      const double last = std::floor((upper - root) / period);
+      if (first > last) {continue;}
+      for (const double turn : {first, last}) {
+        const double angle = root + period * turn;
+        const double t = (angle - start[joint]) / dq;
+        const double value = a * std::sin(root) + b * (start[1] + t * delta_j2);
+        if (value < limit.lower_position_rad - parameters_.output_limit_tolerance_rad ||
+          value > limit.upper_position_rad + parameters_.output_limit_tolerance_rad)
+        {return {KinematicsError::OUTPUT_POSITION_LIMIT, motor + 1, value};}
+      }
+    }
+  }
+  return KinematicsStatus::success();
+}
+
 KinematicsStatus CableKinematics::check_output_feedback_limits(
   const Vector6 & output_position_rad,
   const Vector6 & joint_tolerances_rad) const noexcept

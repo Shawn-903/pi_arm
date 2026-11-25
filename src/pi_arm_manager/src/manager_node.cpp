@@ -70,7 +70,7 @@ double clamp_scaling(double value)
 {
   // Leave headroom under URDF limits so TOTP/JTC interpolation does not
   // command velocities that barely exceed max_velocity.
-  return std::clamp(value, 0.001, 0.95);
+  return std::min(value, 0.95);
 }
 
 }  // namespace
@@ -417,7 +417,7 @@ private:
         }
         trajectory_msgs::msg::JointTrajectoryPoint end;
         end.positions = response->target_positions;
-        end.time_from_start = rclcpp::Duration::from_seconds(duration);
+        end.time_from_start = trajectory_duration(duration);
         trajectory.points.push_back(end);
         response->message = "DirectMove joint interpolation; no collision planning";
       } else {
@@ -479,7 +479,7 @@ private:
               request->max_angular_velocity / angular_velocity_limit_)));
           move_group_->setMaxAccelerationScalingFactor(clamp_scaling(
               request->max_linear_acceleration / linear_acceleration_limit_));
-          prepare_planning_start();
+          prepare_planning_start(start);
           moveit::planning_interface::MoveGroupInterface::Plan plan;
           const auto code = plan_motion(plan);
           move_group_->clearPoseTargets();
@@ -493,6 +493,10 @@ private:
         }
       }
       validate_direct_positions(joint_limits_, start.joint_names, response->target_positions, "preview inverse");
+      for (size_t i = 0; i < start.joint_names.size(); ++i) {
+        const auto & bound = joint_limits_.at(start.joint_names[i]);
+        response->target_positions[i] = std::clamp(response->target_positions[i], bound.lower, bound.upper);
+      }
       pi_arm_transmission::Vector6 target{}, output{};
       std::copy(response->target_positions.begin(), response->target_positions.end(), target.begin());
       if (!cable_->joint_to_output_position(target, output) || !cable_->check_output_position_limits(output)) {
@@ -516,7 +520,7 @@ private:
         };
       response->target_pose = fk(response->target_positions);
       if (!trajectory.points.empty()) {
-        prepare_trajectory(trajectory, output_speed);
+        prepare_trajectory(trajectory, output_speed, start);
         const auto original = trajectory.points;
         trajectory.points.clear();
         const double duration = rclcpp::Duration(original.back().time_from_start).seconds();
@@ -533,7 +537,9 @@ private:
           const double u = std::clamp((t - before_t) / std::max(1e-9, after_t - before_t), 0.0, 1.0);
           trajectory_msgs::msg::JointTrajectoryPoint point;
           for (size_t i = 0; i < 6; ++i) {
-            point.positions.push_back(before[i] + u * (original[segment].positions[i] - before[i]));
+            const auto & limits = joint_limits_.at(start.joint_names[i]);
+            const double value = before[i] + u * (original[segment].positions[i] - before[i]);
+            point.positions.push_back(std::clamp(value, limits.lower, limits.upper));
           }
           point.time_from_start = rclcpp::Duration::from_seconds(t);
           response->tcp_path.push_back(fk(point.positions).position);
@@ -555,15 +561,16 @@ private:
     }
   }
 
-  void prepare_planning_start()
+  pi_arm_interfaces::msg::HardwareState hardware_snapshot()
   {
-    std::vector<std::string> names;
-    std::vector<double> positions;
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      names = hardware_.joint_names;
-      positions = hardware_.positions;
-    }
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return hardware_;
+  }
+
+  void prepare_planning_start(const pi_arm_interfaces::msg::HardwareState & feedback)
+  {
+    const auto & names = feedback.joint_names;
+    const auto & positions = feedback.positions;
     validate_direct_positions(joint_limits_, names, positions, "planning start", true);
     moveit::core::RobotState start(move_group_->getRobotModel());
     start.setToDefaultValues();
@@ -575,18 +582,14 @@ private:
     move_group_->setStartState(start);
   }
 
-  void prepare_trajectory(trajectory_msgs::msg::JointTrajectory & trajectory, double output_speed)
+  void prepare_trajectory(trajectory_msgs::msg::JointTrajectory & trajectory, double output_speed,
+    const pi_arm_interfaces::msg::HardwareState & feedback)
   {
     validate_timed_trajectory(trajectory);
-    std::vector<double> previous;
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      if (trajectory.joint_names != hardware_.joint_names) {
-        throw std::runtime_error("trajectory requires canonical complete joint order");
-      }
-      previous = hardware_.positions;
+    if (trajectory.joint_names != feedback.joint_names) {
+      throw std::runtime_error("trajectory requires canonical complete joint order");
     }
-    retime_trajectory(trajectory, std::move(previous), joint_limits_, *cable_,
+    retime_trajectory(trajectory, feedback.positions, joint_limits_, *cable_,
       protocol_ratios_, output_speed);
     trajectory.header.stamp = rclcpp::Time(0, 0, get_clock()->get_clock_type());
   }
@@ -1180,8 +1183,7 @@ private:
       const auto found = joint_limits_.find(names[i]);
       if (names[i].empty() ||
         found == joint_limits_.end() ||
-        positions[i] < found->second.lower ||
-        positions[i] > found->second.upper ||
+        !pi_arm_transmission::within_joint_bounds(positions[i], found->second.lower, found->second.upper) ||
         velocity > found->second.velocity + 1e-6 ||
         std::find(names.begin() + static_cast<std::ptrdiff_t>(i + 1), names.end(), names[i]) !=
         names.end())
@@ -1201,30 +1203,19 @@ private:
     std::vector<double> previous_positions;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      if (hardware_.joint_names.empty() ||
+      if (names != hardware_.joint_names || hardware_.joint_names.empty() ||
         hardware_.positions.size() != hardware_.joint_names.size())
       {
         return false;
       }
-      previous_positions.reserve(names.size());
-      for (const auto & name : names) {
-        const auto found = std::find(
-          hardware_.joint_names.begin(), hardware_.joint_names.end(), name);
-        if (found == hardware_.joint_names.end()) {
-          return false;
-        }
-        previous_positions.push_back(
-          hardware_.positions[static_cast<std::size_t>(
-              std::distance(hardware_.joint_names.begin(), found))]);
-      }
+      previous_positions = hardware_.positions;
     }
     const double start_velocity_limit = min_velocity_limit(names);
     if (start_velocity_limit <= 0.0) {return false;}
     for (size_t i = 0; i < names.size(); ++i) {
       const auto & bound = joint_limits_.at(names[i]);
-      if (!std::isfinite(previous_positions[i]) ||
-        previous_positions[i] < bound.lower - bound.feedback_tolerance ||
-        previous_positions[i] > bound.upper + bound.feedback_tolerance) {return false;}
+      if (!pi_arm_transmission::within_joint_bounds(previous_positions[i],
+        bound.lower, bound.upper, bound.feedback_tolerance)) {return false;}
     }
     std::vector<double> velocity_limits(names.size(), 0.0);
     std::vector<double> acceleration_limits(names.size(), 0.0);
@@ -1234,14 +1225,14 @@ private:
       acceleration_limits[index] = limits.acceleration;
     }
 
-    double previous_time = 0.0;
+    int64_t previous_time = 0;
     std::vector<double> previous_segment_velocity(names.size(), 0.0);
     bool have_segment_velocity = false;
     for (const auto & point : trajectory.points) {
-      const double time =
-        static_cast<double>(point.time_from_start.sec) +
-        static_cast<double>(point.time_from_start.nanosec) * 1e-9;
-      const double dt = time - previous_time;
+      const auto & stamp = point.time_from_start;
+      if (stamp.sec < 0 || stamp.nanosec >= 1000000000U) {return false;}
+      const int64_t time = int64_t{stamp.sec} * 1000000000 + stamp.nanosec;
+      const double dt = static_cast<double>(time - previous_time) * 1e-9;
       if (dt <= 0.0 ||
         !valid_joint_goal(names, point.positions, start_velocity_limit))
       {
@@ -1326,28 +1317,28 @@ private:
     if (!valid_output_speed(goal->max_output_velocity)) {
       reason = "invalid output speed limit";
     } else if (!std::isfinite(goal->max_linear_velocity) || goal->max_linear_velocity <= 0.0 ||
-      goal->max_linear_velocity > linear_velocity_limit_ + 1e-6)
+      goal->max_linear_velocity > linear_velocity_limit_)
     {
       reason = "invalid or out-of-range max_linear_velocity";
     } else if (!std::isfinite(goal->max_linear_acceleration) ||
       goal->max_linear_acceleration <= 0.0 ||
-      goal->max_linear_acceleration > linear_acceleration_limit_ + 1e-6)
+      goal->max_linear_acceleration > linear_acceleration_limit_)
     {
       reason = "invalid or out-of-range max_linear_acceleration";
     } else if (!std::isfinite(goal->max_angular_velocity) || goal->max_angular_velocity <= 0.0 ||
-      goal->max_angular_velocity > angular_velocity_limit_ + 1e-6)
+      goal->max_angular_velocity > angular_velocity_limit_)
     {
       reason = "invalid or out-of-range max_angular_velocity";
     } else if (!std::isfinite(goal->max_angular_acceleration) ||
       goal->max_angular_acceleration <= 0.0 ||
-      goal->max_angular_acceleration > angular_acceleration_limit_ + 1e-6)
+      goal->max_angular_acceleration > angular_acceleration_limit_)
     {
       reason = "invalid or out-of-range max_angular_acceleration";
     } else if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
       !std::isfinite(position.z) ||
       !std::isfinite(orientation.x) || !std::isfinite(orientation.y) ||
       !std::isfinite(orientation.z) || !std::isfinite(orientation.w) ||
-      std::abs(quaternion_norm - 1.0) > 1e-3)
+      std::abs(quaternion_norm - 1.0) > 1e-5)
     {
       reason = "invalid target pose / quaternion";
     }
@@ -1464,9 +1455,12 @@ private:
     RCLCPP_INFO(
       get_logger(), "movej using pipeline=%s planner=%s", kOmplPipeline, kOmplPlanner);
     const auto goal = handle->get_goal();
+    const auto start = hardware_snapshot();
+    const auto full = complete_joint_target(
+      joint_limits_, start.joint_names, start.positions, goal->joint_names, goal->positions);
     std::map<std::string, double> targets;
-    for (size_t i = 0; i < goal->joint_names.size(); ++i) {
-      targets[goal->joint_names[i]] = goal->positions[i];
+    for (size_t i = 0; i < full.size(); ++i) {
+      targets[start.joint_names[i]] = full[i];
     }
     move_group_->setMaxVelocityScalingFactor(
       clamp_scaling(goal->max_velocity / std::max(1e-9, max_joint_velocity_limit_)));
@@ -1475,7 +1469,7 @@ private:
     if (!move_group_->setJointValueTarget(targets)) {
       throw std::runtime_error("movej target is invalid for planning group pi_arm");
     }
-    prepare_planning_start();
+    prepare_planning_start(start);
     moveit::planning_interface::MoveGroupInterface::Plan plan;
     if (plan_motion(plan) != moveit::core::MoveItErrorCode::SUCCESS) {
       throw std::runtime_error("movej planning failed");
@@ -1536,7 +1530,7 @@ private:
       get_logger(), "movel planning pipeline=%s planner=%s", kPilzPipeline, kPilzLinPlanner);
 
     moveit::planning_interface::MoveGroupInterface::Plan plan;
-    prepare_planning_start();
+    prepare_planning_start(hardware_snapshot());
     const auto plan_code = plan_motion(plan);
     if (plan_code != moveit::core::MoveItErrorCode::SUCCESS) {
       RCLCPP_ERROR(
@@ -1611,20 +1605,14 @@ private:
         throw std::runtime_error("hardware joint positions unavailable");
       }
       goal.trajectory.joint_names = hardware_.joint_names;
-      point.positions = hardware_.positions;
-      validate_direct_positions(joint_limits_, goal.trajectory.joint_names, point.positions, "start/hold", true);
+      point.positions = complete_joint_target(joint_limits_, hardware_.joint_names, hardware_.positions,
+        request->joint_names, targets);
       for (size_t i = 0; i < point.positions.size(); ++i) {
-        const auto & name = hardware_.joint_names[i];
         const double measured = hardware_.positions[i];
-        const auto selected = std::find(request->joint_names.begin(), request->joint_names.end(), name);
-        point.positions[i] = selected == request->joint_names.end() ?
-          direct_hold_position(name, joint_limits_.at(name), measured) :
-          targets[std::distance(request->joint_names.begin(), selected)];
         duration = std::max(duration, std::abs(point.positions[i] - measured) / request->max_velocity);
       }
     }
-    validate_direct_positions(joint_limits_, goal.trajectory.joint_names, point.positions, "target/hold");
-    point.time_from_start = rclcpp::Duration::from_seconds(duration);
+    point.time_from_start = trajectory_duration(duration);
     goal.trajectory.points.push_back(point);
     complete_follow_action<DirectMove>(handle, goal, "direct_move");
   }
@@ -1822,7 +1810,7 @@ private:
     const std::string & command)
   {
     const double output_speed = resolved_output_speed(handle->get_goal()->max_output_velocity);
-    prepare_trajectory(goal.trajectory, output_speed);
+    prepare_trajectory(goal.trajectory, output_speed, hardware_snapshot());
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       task_.joint_names = goal.trajectory.joint_names;

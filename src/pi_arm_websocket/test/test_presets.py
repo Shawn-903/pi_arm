@@ -1,11 +1,13 @@
 import asyncio
 import json
 import math
+from pathlib import Path
 
 import pytest
 import yaml
 from pi_arm_interfaces.msg import RobotState
 from pi_arm_websocket.gateway import CommandGateway
+from pi_arm_websocket.frames import FrameModel
 from pi_arm_websocket.presets import JOINT_NAMES, PosePresets
 from pi_arm_websocket.protocol import ProtocolError, parse_request
 
@@ -18,6 +20,8 @@ class Bridge:
 
     def __init__(self, presets):
         self.presets = presets
+        self.frame_model = FrameModel(Path(__file__).resolve().parents[2] /
+                                     "pi_arm_description/urdf/pi_arm.urdf.xacro", JOINT_NAMES)
         self.state = RobotState()
         self.state.state = RobotState.READY
         self.state.state_name = "READY"

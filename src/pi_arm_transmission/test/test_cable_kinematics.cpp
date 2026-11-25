@@ -66,6 +66,31 @@ TEST(CableKinematics, RejectsInvalidAndIncompatibleParameters)
     std::invalid_argument);
 }
 
+TEST(CableKinematics, DetectsInternalWristExtremaInBothDirections)
+{
+  for (bool swap : {false, true}) {
+    for (size_t motor : {3U, 4U}) {
+      auto config = parameters();
+      config.swap_wrist_channels = swap;
+      config.output_limits[motor] = {-0.03, 0.03};
+      const pi_arm_transmission::CableKinematics model(config);
+      pi_arm_transmission::Matrix6 gain{};
+      ASSERT_TRUE(model.jacobian({}, gain));
+      size_t joint = gain[motor][3] == 0.0 ? 4 : 3;
+      for (double sign : {-1.0, 1.0}) {
+        pi_arm_transmission::Vector6 end{}, output{};
+        end[joint] = sign;
+        end[1] = -gain[motor][joint] * std::sin(sign) / gain[motor][1];
+        ASSERT_TRUE(model.joint_to_output_position(end, output));
+        ASSERT_TRUE(model.check_output_position_limits(output));
+        EXPECT_EQ(model.check_joint_segment_output_limits({}, end).axis, motor + 1);
+        EXPECT_EQ(model.check_joint_segment_output_limits(end, {}).axis, motor + 1);
+        EXPECT_TRUE(model.check_joint_segment_output_limits(end, end));
+      }
+    }
+  }
+}
+
 TEST(CableKinematics, OutputDirectionsRoundTripAndDifferentiateForAllSignCombinations)
 {
   const auto base = parameters();

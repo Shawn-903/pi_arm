@@ -1,4 +1,5 @@
 #include "pi_arm_hardware/backend.hpp"
+#include "pi_arm_transmission/joint_command_limits.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -126,8 +127,8 @@ ManagementResult RealBackend::start_axis_test(
         !kinematics_.output_to_joint_position(output, recovered))
       {return {false, 1004, "asynchronous motor path exceeds output/inverse limits"};}
       for (size_t i = 0; i < 6; ++i) {
-        if (!std::isfinite(recovered[i]) || recovered[i] < config_.joint_lower_limits_rad[i] ||
-          recovered[i] > config_.joint_upper_limits_rad[i])
+        if (!pi_arm_transmission::within_joint_bounds(
+            recovered[i], config_.joint_lower_limits_rad[i], config_.joint_upper_limits_rad[i]))
         {return {false, 1004, "asynchronous motor path exceeds joint limit: " +
           config_.actuators[i].joint_name + "; reduce step or move away from limit"};}
       }

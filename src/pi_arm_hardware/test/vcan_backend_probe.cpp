@@ -86,6 +86,11 @@ int main(int argc, char **argv) {
       q.at(axis-1)=degrees*3.141592653589793/180;
       ok=b.write(q,v);
     }
+    if(command=="write_pose") {
+      std::vector<double> q(6), v(6,0);
+      for(auto & position:q) {input >> position; position*=3.141592653589793/180;}
+      ok=bool(input) && b.write(q,v);
+    }
     if(op=="arm") {auto r=b.set_motion_armed(true,++lease);ok=r.success;detail=r.message;}
     if(op=="wrong_lease") {auto r=b.set_motion_armed(false,lease+100);ok=r.success;detail=r.message;}
     if(op=="race") {

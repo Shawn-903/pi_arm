@@ -6,10 +6,12 @@
 
 #include "pi_arm_manager/direct_move_validation.hpp"
 #include "pi_arm_transmission/cable_kinematics.hpp"
+#include "rclcpp/duration.hpp"
 #include "trajectory_msgs/msg/joint_trajectory.hpp"
 
 namespace pi_arm_manager
 {
+rclcpp::Duration trajectory_duration(double seconds);
 
 void validate_timed_trajectory(const trajectory_msgs::msg::JointTrajectory & trajectory);
 

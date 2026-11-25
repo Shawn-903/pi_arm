@@ -86,9 +86,7 @@
     }
     const axis = gesture.axis,
       limit = view.limits[axis];
-    value =
-      Math.round(Math.max(limit.lower, Math.min(limit.upper, value)) * 100) /
-      100;
+    value = Math.max(limit.lower, Math.min(limit.upper, Math.round(value * 100) / 100));
     gesture.value = value;
     gesture.moved = Math.abs(value - gesture.initial) > 0.001;
     gesture.target[axis] = value;

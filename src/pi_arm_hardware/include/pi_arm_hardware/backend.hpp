@@ -159,6 +159,9 @@ public:
     bool reference_pose_confirmed, HardwareSample & applied_sample);
 
 private:
+  bool encode_position_targets(const pi_arm_transmission::Vector6 & joints,
+    const pi_arm_transmission::Vector6 & outputs,
+    pi_arm_transmission::Vector6 & protocol_deg) const noexcept;
   MotionArmResult stop_and_hold(const std::vector<std::uint8_t> & motor_ids) noexcept;
   MotionArmResult disarm_motion(std::uint64_t lease_id, bool retry_stop = false,
     std::uint64_t feedback_hold_epoch = 0U, const std::string & command_error = {}) noexcept;
@@ -232,6 +235,9 @@ public:
 
 private:
   bool hold_mock_current_{false};
+  std::uint64_t mock_lease_{0};
+  pi_arm_transmission::Vector6 mock_start_{};
+  void hold_current();
   bool valid_motor_id(int motor_id) const noexcept;
 
   BackendConfig config_;

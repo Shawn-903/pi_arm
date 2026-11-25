@@ -290,7 +290,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
             const double lower = config_.joint_lower_limits_rad[i];
             const double upper = config_.joint_upper_limits_rad[i];
             const double tolerance = config_.joint_feedback_tolerances_rad[i];
-            if (recovered[i] < lower - tolerance || recovered[i] > upper + tolerance)
+            if (!pi_arm_transmission::within_joint_bounds(recovered[i], lower, upper, tolerance))
             {
               sample.kinematics_valid = false;
               sample.kinematics_error_code = "JOINT_POSITION_LIMIT";
@@ -304,7 +304,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
               output_limit_error[i] = true;
               break;
             }
-            if ((recovered[i] < lower || recovered[i] > upper) &&
+            if (!pi_arm_transmission::within_joint_bounds(recovered[i], lower, upper) &&
               sample.kinematics_error_code == "NONE")
             {
               sample.kinematics_error_code = "JOINT_COMMAND_LIMIT_WARNING";
@@ -700,6 +700,78 @@ MotionArmResult RealBackend::set_motion_armed(
   return {true, true, "real position writes armed; waiting for a fresh controller command"};
 }
 
+bool RealBackend::encode_position_targets(
+  const pi_arm_transmission::Vector6 & joints, const pi_arm_transmission::Vector6 & outputs,
+  pi_arm_transmission::Vector6 & protocol_deg) const noexcept
+{
+  using pi_arm_transmission::Vector6;
+  Vector6 ticks{}, nearest{};
+  for (size_t i = 0; i < kAxisCount; ++i) {
+    ticks[i] = 100.0 * model_output_position_to_protocol_deg(
+      outputs[i], calibration_.software_output_offsets_rad[i], config_.actuators[i]);
+    if (!std::isfinite(ticks[i])) {return false;}
+    nearest[i] = std::round(ticks[i]);
+  }
+  auto valid = [&](const Vector6 & candidate) {
+      Vector6 encoded{}, recovered{};
+      for (size_t i = 0; i < kAxisCount; ++i) {
+        if (candidate[i] < std::numeric_limits<int32_t>::min() ||
+          candidate[i] > std::numeric_limits<int32_t>::max()) {return false;}
+        encoded[i] = protocol_position_to_model_output_rad(candidate[i] / 100.0,
+          calibration_.software_output_offsets_rad[i], config_.actuators[i]);
+        const auto & limit = kinematics_.parameters().output_limits[i];
+        if (!pi_arm_transmission::within_joint_bounds(encoded[i], limit.lower_position_rad,
+            limit.upper_position_rad)) {return false;}
+      }
+      if (!kinematics_.output_to_joint_position(encoded, recovered)) {return false;}
+      for (size_t i = 0; i < kAxisCount; ++i) {
+        if (!pi_arm_transmission::within_joint_bounds(recovered[i],
+            config_.joint_lower_limits_rad[i], config_.joint_upper_limits_rad[i])) {return false;}
+      }
+      return true;
+    };
+  if (!valid(nearest)) {
+    // CAN2 的一个刻度会带动其余绳索通道。先固定可表示的 J2，再计算其余轴的相邻刻度。
+    double best = std::numeric_limits<double>::infinity();
+    pi_arm_transmission::Matrix6 gain{};
+    if (!kinematics_.jacobian(joints, gain)) {return false;}
+    for (const double tick2 : {std::floor(ticks[1]), std::ceil(ticks[1])}) {
+      auto adjusted = joints;
+      adjusted[1] = protocol_position_to_model_output_rad(tick2 / 100.0,
+        calibration_.software_output_offsets_rad[1], config_.actuators[1]) / gain[1][1];
+      if (!pi_arm_transmission::within_joint_bounds(adjusted[1],
+          config_.joint_lower_limits_rad[1], config_.joint_upper_limits_rad[1])) {continue;}
+      Vector6 adjusted_outputs{}, adjusted_ticks{};
+      if (!kinematics_.joint_to_output_position(adjusted, adjusted_outputs)) {continue;}
+      for (size_t i = 0; i < kAxisCount; ++i) {
+        adjusted_ticks[i] = 100.0 * model_output_position_to_protocol_deg(adjusted_outputs[i],
+          calibration_.software_output_offsets_rad[i], config_.actuators[i]);
+      }
+      for (unsigned mask = 0; mask < (1U << (kAxisCount - 1)); ++mask) {
+        Vector6 candidate{};
+        unsigned bit = 1;
+        double cost = 0.0;
+        for (size_t i = 0; i < kAxisCount; ++i) {
+          if (i == 1) {candidate[i] = tick2;}
+          else {
+            candidate[i] = mask & bit ? std::ceil(adjusted_ticks[i]) : std::floor(adjusted_ticks[i]);
+            bit <<= 1;
+          }
+          const double difference = candidate[i] - ticks[i];
+          cost += difference * difference;
+        }
+        if (cost < best && valid(candidate)) {
+          nearest = candidate;
+          best = cost;
+        }
+      }
+    }
+    if (!std::isfinite(best)) {return false;}
+  }
+  for (size_t i = 0; i < kAxisCount; ++i) {protocol_deg[i] = nearest[i] / 100.0;}
+  return true;
+}
+
 bool RealBackend::write(
   const std::vector<double> & positions_rad,
   const std::vector<double> & velocities_rad_s) noexcept
@@ -803,21 +875,24 @@ bool RealBackend::write(
         pi_arm_transmission::to_string(status.error) + "，轴 " + std::to_string(status.axis));
     }
 
+    pi_arm_transmission::Vector6 protocol_deg{};
+    if (!encode_position_targets(joint_positions, output_positions, protocol_deg)) {
+      return reject_sample("CAN 位置分辨率内没有同时满足关节和输出轴限位的六轴目标");
+    }
     std::vector<pi_arm_can::PositionCommand> commands;
     commands.reserve(kAxisCount);
     for (std::size_t index = 0; index < kAxisCount; ++index) {
       const auto & actuator = config_.actuators[index];
       const double protocol_cap = std::min(65535.0, std::floor(
           std::abs(output_velocity_to_protocol_dps(output_speed_limit, actuator)) + 1e-10));
-      if (protocol_cap < 1.0) {disarm_motion(0U); return false;}
+      if (protocol_cap < 1.0) {return reject_sample("输出轴限速低于 CAN 速度分辨率");}
       // JTC 采样位置决定轨迹时序，A4 速度字段使用输出轴上限。
       // 若改用向下取整的瞬时前馈速度，会累积跟随延迟；零值可能解除电机限速。
       const double protocol_speed = protocol_cap;
       commands.push_back(
         pi_arm_can::PositionCommand{
           actuator.motor_id,
-          model_output_position_to_protocol_deg(
-            output_positions[index], calibration_.software_output_offsets_rad[index], actuator),
+          protocol_deg[index],
           protocol_speed});
     }
     std::unique_lock<std::mutex> motion_lock(motion_mutex_);

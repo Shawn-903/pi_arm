@@ -271,6 +271,28 @@ def main():
                 for motor, data in sent.items():
                     assert abs(struct.unpack('<i', data[4:])[0] / 100 - expected[motor - 1]) <= .011
 
+            print('CASE: encoded six-axis endpoints remain inside joint and shaft limits')
+            for sign in (-1, 1):
+                emulator.reset()
+                with backend(executable, calibration) as p:
+                    command(p, 'idle')
+                    command(p, 'arm')
+                    target = [sign * v for v in (180, 100.7, -85.6, 30, -60, 180)]
+                    command(p, 'write_pose ' + ' '.join(map(str, target)))
+                    deadline = time.monotonic() + 1
+                    while len(emulator.frames_for(0xa4)) < 6 and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    frames = dict(emulator.frames_for(0xa4))
+                    assert len(frames) == 6, command(p, 'read')
+                    for motor, frame in frames.items():
+                        emulator.inject(motor, struct.unpack('<i', frame[4:])[0] / 100)
+                    time.sleep(.12)
+                    values, reason = command(p, 'read')
+                    assert values['kin'] == values['control'] == '1', reason
+                    assert values['error'] == 'NONE' and values['rejected'] == '0', reason
+                    assert abs(float(values['q2_deg']) - target[1]) < .002
+                    assert abs(float(values['q3_deg']) - target[2]) < .002
+
             print('CASE: joint feedback limit inhibits normal control')
             outside = -signs[j4_motor-1]*6*180/math.pi*(wrist_gains[j4_motor])*math.sin(math.radians(35))
             angles = [0]*6

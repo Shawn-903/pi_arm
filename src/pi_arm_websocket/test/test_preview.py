@@ -1,11 +1,13 @@
 import asyncio
 import math
+from pathlib import Path
 
 import pytest
 from geometry_msgs.msg import Point
 from pi_arm_interfaces.srv import PreviewMotion
 from trajectory_msgs.msg import JointTrajectoryPoint
 from pi_arm_websocket.gateway import CommandGateway
+from pi_arm_websocket.frames import FrameModel
 from pi_arm_websocket.presets import JOINT_NAMES
 from pi_arm_websocket.protocol import ProtocolError, Request
 
@@ -16,6 +18,8 @@ class Bridge:
 
     def __init__(self):
         self.requests = []
+        self.frame_model = FrameModel(Path(__file__).resolve().parents[2] /
+                                     "pi_arm_description/urdf/pi_arm.urdf.xacro", JOINT_NAMES)
 
     async def call_service(self, command, request):
         assert command == 'preview_motion'
@@ -71,7 +75,9 @@ def test_lin_units_and_quaternion():
 
 @pytest.mark.parametrize('params', [dict(mode='bad'), dict(mode='output', targets=[0]*5),
     dict(mode='joint',targets=[0]*6,max_speed=0), dict(mode='ik',target=[float('nan')]*6),
-    dict(mode='output',targets=[0]*6,output_speed_limit=.1)])
+    dict(mode='output',targets=[0]*6,output_speed_limit=.1),
+    dict(mode='lin',target=[0]*6,linear_vel=100.001,linear_acc=20,angular_vel=1),
+    dict(mode='lin',target=[0]*6,linear_vel=100,linear_acc=200.001,angular_vel=1)])
 def test_invalid_preview_is_rejected_before_service(params):
     bridge = Bridge()
     with pytest.raises(ProtocolError): dispatch(bridge, **params)

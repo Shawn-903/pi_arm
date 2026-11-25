@@ -172,16 +172,38 @@ class Adapter:
     async def freeze(self, steps):
         catalog = await asyncio.to_thread(self.bridge.points.list)
         output = []
-        for row in deepcopy(steps):
+        for index, row in enumerate(deepcopy(steps), 1):
             if row.get("point_id"):
                 point = self.point(row["point_id"], catalog)
                 params = dict(row.get("params") or {})
                 self.point_target(row["type"], params, point)
                 row.update(params=params, point_snapshot=deepcopy(point))
             if row["type"] != "wait":
-                validate_motion(row["type"], row["params"])
+                try:
+                    validate_motion(row["type"], row["params"])
+                    self.check_joint_targets(row["type"], row["params"])
+                except ValueError as error:
+                    raise ValueError(f"步骤 {index}：{error}") from error
             output.append(row)
         return output
+
+    def check_joint_targets(self, command, params):
+        model = self.bridge.frame_model
+        if command == "motor_move":
+            model.joint_target_deg(model.names[params["joint_id"] - 1], params["target_angle"])
+        elif command in ("move", "movej", "movejs"):
+            if command == "movej":
+                model.check_movej_acceleration(params["acc"])
+            rows = params["targets"] if command == "movejs" else [
+                params["target" if command == "movej" else "targets"]]
+            for index, row in enumerate(rows, 1):
+                try:
+                    for name, angle in zip(model.names, row):
+                        model.joint_target_deg(name, angle)
+                except ValueError as error:
+                    if command == "movejs":
+                        raise ValueError(f"轨迹点 {index}：{error}") from error
+                    raise
 
     @staticmethod
     def point_target(command, params, point):
@@ -253,6 +275,7 @@ class Adapter:
                 ).items():
                     params.setdefault(key, value)
         validate_motion(command, params)
+        self.check_joint_targets(command, params)
         result = dict(type=command, params=params)
         if point is not None:
             result["point_snapshot"] = deepcopy(point)

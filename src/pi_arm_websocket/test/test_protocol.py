@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from pi_arm_interfaces.msg import RobotState
 from pi_arm_websocket.gateway import CommandGateway
+from pi_arm_websocket.frames import FrameModel
 from pi_arm_websocket.protocol import (
     COMMANDS,
     CODE_INVALID_JSON,
@@ -96,6 +98,9 @@ def test_motion_command_is_rejected_without_control_permission():
 class _CommandBridge(_BridgeWithoutControlPermission):
     def __init__(self):
         super().__init__()
+        src = Path(__file__).resolve().parents[2]
+        self.frame_model = FrameModel(src / "pi_arm_description/urdf/pi_arm.urdf.xacro",
+                                     self.default_joint_names, src / "pi_arm_moveit_config/config/joint_limits.yaml")
         self.state.hardware.control_permitted = True
         self.goals = []
         self.services = []
@@ -118,6 +123,22 @@ def test_single_joint_fractional_speed_and_task_id():
     assert name == "direct"
     assert goal.joint_names == ["joint_02"]
     assert goal.max_velocity == pytest.approx(0.5 * 3.141592653589793 / 180)
+
+
+def test_movejs_reports_the_invalid_waypoint_and_ros_duration_before_acceptance():
+    bridge = _CommandBridge()
+    gateway = CommandGateway(bridge)
+    def send(targets, dt):
+        return asyncio.run(gateway.dispatch(parse_request(json.dumps(
+            dict(cmd="movejs", params=dict(targets=targets, dt=dt))))))
+
+    with pytest.raises(ProtocolError, match="轨迹点 2.*J5"):
+        send([[0.0]*6, [0, 0, 0, 0, -60.001, 0]], 1000)
+    with pytest.raises(ProtocolError, match="总时长"):
+        send([[0.0]*6], 2**31 * 1000)
+    assert bridge.goals == []
+    send([[0, 0, 0, 0, -60, 0]], 1000)
+    assert bridge.goals[0][1].trajectory.points[0].positions[4] == pytest.approx(-1.047197551, abs=1e-15)
 
 
 def test_multi_joint_direct_move_returns_task_id():

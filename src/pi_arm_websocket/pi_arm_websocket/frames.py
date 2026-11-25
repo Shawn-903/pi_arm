@@ -7,6 +7,8 @@ import hashlib
 import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import yaml
+from .motion_limits import HOLD_TOLERANCE_DEG, JOINT_ROUNDOFF_DEG
 
 
 def multiply(a, b):
@@ -41,7 +43,7 @@ def pose_record(frame, position, q):
 
 
 class FrameModel:
-    def __init__(self, path, joint_names):
+    def __init__(self, path, joint_names, planning_limits_file=None):
         raw = Path(path).read_bytes()
         self.model_id = hashlib.sha256(raw).hexdigest()
         self.names = list(joint_names)
@@ -56,12 +58,47 @@ class FrameModel:
                 limits=None if limit is None else [math.degrees(float(limit.get(key))) for key in ('lower', 'upper')],
                 axis=[float(v) for v in (axis.get('xyz') if axis is not None else '1 0 0').split()],
                 mimic=None if mimic is None else (mimic.get('joint'), float(mimic.get('multiplier', '1')), float(mimic.get('offset', '0'))))
-        if len(self.names) != 6 or not all(name in self.joints for name in self.names):
+        if len(self.names) != 6 or len(set(self.names)) != 6 or not all(
+            name in self.joints and self.joints[name]['limits'] and
+            all(math.isfinite(v) for v in self.joints[name]['limits']) and
+            self.joints[name]['limits'][0] < self.joints[name]['limits'][1] for name in self.names
+        ):
             raise ValueError('URDF does not contain the six configured joints')
+        self.max_movej_acceleration_deg_s2 = None
+        if planning_limits_file is not None:
+            limits = yaml.safe_load(Path(planning_limits_file).read_text())['joint_limits']
+            accelerations = [limits[name]['max_acceleration'] for name in self.names]
+            if not all(limits[name]['has_acceleration_limits'] for name in self.names) or not all(
+                math.isfinite(v) and v > 0 for v in accelerations
+            ):
+                raise ValueError('MoveJ requires positive acceleration limits for all six joints')
+            self.max_movej_acceleration_deg_s2 = math.degrees(min(accelerations))
 
     def metadata(self):
+        def display_bound(value):
+            rounded = round(value, 6)
+            return rounded if abs(rounded - value) <= JOINT_ROUNDOFF_DEG else value
+
         return dict(model_id=self.model_id, base_frame='base_link', tool_frame='tool0',
-                    joints=[dict(name=name, limits_deg=self.joints[name]['limits']) for name in self.names])
+                    hold_tolerance_deg=HOLD_TOLERANCE_DEG,
+                    joint_roundoff_deg=JOINT_ROUNDOFF_DEG,
+                    max_movej_acceleration_deg_s2=self.max_movej_acceleration_deg_s2,
+                    joints=[dict(name=name, limits_deg=[display_bound(v) for v in self.joints[name]['limits']])
+                            for name in self.names])
+
+    def joint_target_deg(self, name, value):
+        lower, upper = self.joints[name]['limits']
+        if not math.isfinite(value) or not lower - JOINT_ROUNDOFF_DEG <= value <= upper + JOINT_ROUNDOFF_DEG:
+            axis = self.names.index(name) + 1
+            raise ValueError(f"J{axis} 目标 {value:.9g}° 超出关节限位 [{lower:.9g}, {upper:.9g}]°")
+        return min(max(value, lower), upper)
+
+    def check_movej_acceleration(self, value):
+        maximum = self.max_movej_acceleration_deg_s2
+        if maximum is None:
+            raise ValueError("尚未加载 MoveJ 加速度限位")
+        if not math.isfinite(value) or not 0 < value <= maximum:
+            raise ValueError(f"MoveJ 加速度应大于 0 且不超过 {maximum:g} °/s²")
 
     def forward(self, positions):
         if len(positions) != 6 or not all(math.isfinite(v) for v in positions):

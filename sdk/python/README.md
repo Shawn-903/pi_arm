@@ -41,6 +41,8 @@ with Arm("192.168.2.110") as arm:
 
 关节顺序由 `arm.info['model']['joints']` 给出，限位由模型元数据提供。末端为 `tool0`，目标使用 `base_link`。MoveL 的旋转加速度由后端规划配置决定，`angular_acceleration_deg_s2` 不构成独立约束。关节及角速度上限 10 度/秒，`output_speed_deg_s` 范围 1/6–10 度/秒。
 
+关节目标可取模型列出的上下端点。超出范围时，`ArmError` 会指出关节、请求角度和允许范围。修正目标后可在当前控制会话中再次调用。
+
 运动默认等到后端核验到位，返回 `MotionResult`（`task_id`、`run_id`、`step_id`、`status`、`elapsed_s`、`data`）。`wait=False` 返回 `MotionHandle`，可调用 `query()`、`done()`、`wait(timeout_s=...)`、`cancel()`。同一会话只能执行一个任务；不会自动排队。`move_to_point` 可传 `speed_deg_s`、`acceleration_deg_s2`、`speed_mm_s`、`acceleration_mm_s2`、`output_speed_deg_s`，按所选运动方式使用相应参数。
 
 `pause()` 在运动完成后暂停，等待步骤立即暂停计时。暂停后新的 SDK 运动调用等待继续，普通 Python 计算仍可执行。`resume()` 检查条件后继续；`stop()` 立即禁止下一步、取消当前运动并请求保持当前位置，返回停止确认结果。停止后的运行不能继续。

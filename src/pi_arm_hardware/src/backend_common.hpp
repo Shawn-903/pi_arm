@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -57,13 +58,11 @@ void log_write_warn(const char * format, Args && ... args) noexcept
 inline double clamp_joint_velocity(
   const double velocity, const double velocity_limit, const std::size_t index) noexcept
 {
-  if (!(std::abs(velocity) > velocity_limit + 1e-6)) {
-    return velocity;
+  if (std::abs(velocity) > velocity_limit + 1e-6) {
+    log_write_warn("write velocity clamped at joint[%zu]: vel=%.17g -> lim=%.17g",
+      index, velocity, velocity_limit);
   }
-  log_write_warn(
-    "write velocity clamped at joint[%zu]: vel=%.17g -> lim=%.17g",
-    index, velocity, velocity_limit);
-  return std::copysign(velocity_limit, velocity);
+  return std::clamp(velocity, -velocity_limit, velocity_limit);
 }
 
 inline void validate_backend_config(const BackendConfig & config)
@@ -100,7 +99,7 @@ inline void validate_backend_config(const BackendConfig & config)
       !std::isfinite(config.joint_feedback_tolerances_rad[index]) ||
       config.joint_feedback_tolerances_rad[index] < 0.0 ||
       !std::isfinite(config.joint_upper_limits_rad[index]) ||
-      config.joint_lower_limits_rad[index] > config.joint_upper_limits_rad[index] ||
+      config.joint_lower_limits_rad[index] >= config.joint_upper_limits_rad[index] ||
       !std::isfinite(config.joint_velocity_limits_rad_s[index]) ||
       config.joint_velocity_limits_rad_s[index] <= 0.0)
     {

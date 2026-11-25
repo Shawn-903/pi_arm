@@ -188,14 +188,24 @@ TEST(MockBackend, RejectsWholeCommandWhenMappedOutputExceedsLimit)
 
   // This is inside the deliberately broad test joint limit, but axis 3 maps
   // beyond motor_03's configured reducer-output limit.
+  ASSERT_TRUE(backend.set_motion_armed(true, 41).success);
   const std::vector<double> positions{0.0, 0.0, 3.0, 0.0, 0.0, 0.0};
   const std::vector<double> velocities(6U, 0.0);
-  EXPECT_FALSE(backend.write(positions, velocities));
+  EXPECT_TRUE(backend.write(positions, velocities));
   ASSERT_TRUE(backend.read(sample));
   EXPECT_NE(sample.error_message.find("motor_03"), std::string::npos);
+  EXPECT_EQ(sample.rejected_motion_lease, 41U);
+  EXPECT_TRUE(sample.connected);
+  EXPECT_FALSE(sample.control_permitted);
+  EXPECT_FALSE(backend.set_motion_armed(true, 42).success);
   for (const double position : sample.positions_rad) {
     EXPECT_DOUBLE_EQ(position, 0.0);
   }
+  EXPECT_TRUE(backend.set_motion_armed(false, 0, 0, true).success);
+  EXPECT_TRUE(backend.set_motion_armed(true, 42).success);
+  EXPECT_TRUE(backend.read(sample));
+  EXPECT_EQ(sample.rejected_motion_lease, 0U);
+  EXPECT_TRUE(sample.control_permitted);
 }
 
 TEST(MockBackend, SeparatesRawMotorAndJointDependencyState)

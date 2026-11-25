@@ -10,7 +10,9 @@ from pi_arm_interfaces.action import DirectMove, MoveJ, MoveJs, MoveL
 from pi_arm_interfaces.srv import AxisTest, ManageMotor, StopMotion, PreviewMotion, SetTeaching, SetZeroReference
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from .motion_limits import DEFAULT_ANGULAR_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S
+from .motion_limits import (
+    DEFAULT_ANGULAR_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S, check_movel_parameter, check_trajectory_duration,
+)
 from .points import dispatch_points
 from .presets import PosePresets, JOINT_NAMES, PRESET_JOINT_SPEED_DEG_S
 from .protocol import (
@@ -84,7 +86,7 @@ class CommandGateway:
         if command in ('get_info', 'get_state'):
             from .state_payload import robot_state_payload, json_safe
             if command == 'get_info':
-                return dict(protocol_version=1, version='0.58', hardware_type=self.bridge.hardware_type,
+                return dict(protocol_version=1, version='5.9', hardware_type=self.bridge.hardware_type,
                             read_only=self.bridge.read_only, commissioning=self.bridge.commissioning,
                             features=['points'] if self.bridge.read_only or self.bridge.commissioning else
                             ['sessions', 'programs', 'steps', 'task_cancel', 'points', 'history'],
@@ -220,7 +222,10 @@ class CommandGateway:
         request.mode = mode
         request.max_output_velocity = self._output_speed(params)
         if mode in {"joint", "output"}:
-            request.positions = [v * DEG_TO_RAD for v in required_vector(params, "targets", 6)]
+            targets = required_vector(params, "targets", 6)
+            if mode == "joint":
+                targets = self._bounded_joints(self.bridge.frame_model.names, targets)
+            request.positions = [v * DEG_TO_RAD for v in targets]
             request.max_velocity = (MAX_ANGULAR_SPEED_DEG_S if mode == "output" else
                 self._angular_speed(params, "max_speed")) * DEG_TO_RAD
         else:
@@ -230,8 +235,8 @@ class CommandGateway:
             (request.target.orientation.x, request.target.orientation.y,
              request.target.orientation.z, request.target.orientation.w) = q
             if mode == "lin":
-                request.max_linear_velocity = required_float(params, "linear_vel", positive=True) / 1000.0
-                request.max_linear_acceleration = required_float(params, "linear_acc", positive=True) / 1000.0
+                request.max_linear_velocity = self._movel_parameter(params, "linear_vel") / 1000.0
+                request.max_linear_acceleration = self._movel_parameter(params, "linear_acc") / 1000.0
                 request.max_angular_velocity = self._angular_speed(params, "angular_vel") * DEG_TO_RAD
         result = await self.bridge.call_service("preview_motion", request)
         pose = result.target_pose
@@ -257,14 +262,24 @@ class CommandGateway:
     def _joint_vector(self, params: dict[str, Any], name: str) -> list[float]:
         return required_vector(params, name, len(self._joint_names()))
 
+    def _bounded_joints(self, names, values):
+        try:
+            return [self.bridge.frame_model.joint_target_deg(n, v) for n, v in zip(names, values)]
+        except ValueError as error:
+            raise ProtocolError(CODE_INVALID_PARAMS, str(error)) from error
+
     async def _movej(self, params: dict[str, Any]) -> dict[str, Any]:
         target = self._joint_vector(params, "target")
         velocity = self._angular_speed(params, "vel")
         acceleration = required_float(params, "acc", positive=True)
+        try:
+            self.bridge.frame_model.check_movej_acceleration(acceleration)
+        except ValueError as error:
+            raise ProtocolError(CODE_INVALID_PARAMS, str(error)) from error
         goal = MoveJ.Goal()
         goal.max_output_velocity = self._output_speed(params)
         goal.joint_names = self._joint_names()
-        goal.positions = [value * DEG_TO_RAD for value in target]
+        goal.positions = [value * DEG_TO_RAD for value in self._bounded_joints(goal.joint_names, target)]
         goal.max_velocity = velocity * DEG_TO_RAD
         goal.max_acceleration = acceleration * DEG_TO_RAD
         task_id = await self.bridge.send_goal("movej", goal)
@@ -277,6 +292,10 @@ class CommandGateway:
         if len(targets_value) > 50_000:
             raise ProtocolError(CODE_INVALID_PARAMS, "targets 不能超过 50000 组")
         dt_ms = integer_param(params, "dt")
+        try:
+            check_trajectory_duration(len(targets_value), dt_ms)
+        except ValueError as error:
+            raise ProtocolError(CODE_INVALID_PARAMS, str(error)) from error
         names = self._joint_names()
         trajectory = JointTrajectory()
         trajectory.joint_names = names
@@ -285,7 +304,10 @@ class CommandGateway:
             target = required_vector({"target": value}, "target", len(names))
             targets.append(target)
             point = JointTrajectoryPoint()
-            point.positions = [item * DEG_TO_RAD for item in target]
+            try:
+                point.positions = [item * DEG_TO_RAD for item in self._bounded_joints(names, target)]
+            except ProtocolError as error:
+                raise ProtocolError(CODE_INVALID_PARAMS, f"轨迹点 {index + 1}：{error}") from error
             nanoseconds = (index + 1) * dt_ms * 1_000_000
             point.time_from_start = Duration(
                 sec=nanoseconds // 1_000_000_000,
@@ -300,10 +322,10 @@ class CommandGateway:
 
     async def _movel(self, params: dict[str, Any]) -> dict[str, Any]:
         target = required_vector(params, "target", 6)
-        linear_velocity = required_float(params, "linear_vel", positive=True)
-        linear_acceleration = required_float(params, "linear_acc", positive=True)
+        linear_velocity = self._movel_parameter(params, "linear_vel")
+        linear_acceleration = self._movel_parameter(params, "linear_acc")
         angular_velocity = self._angular_speed(params, "angular_vel")
-        angular_acceleration = required_float(params, "angular_acc", positive=True)
+        angular_acceleration = self._movel_parameter(params, "angular_acc")
         pose = PoseStamped()
         pose.header.frame_id = "base_link"
         pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = (
@@ -345,11 +367,20 @@ class CommandGateway:
     ) -> int:
         goal = DirectMove.Goal()
         goal.joint_names = names
-        goal.positions = [value * DEG_TO_RAD for value in targets_deg]
+        targets = targets_deg if output_space else self._bounded_joints(names, targets_deg)
+        goal.positions = [value * DEG_TO_RAD for value in targets]
         goal.max_velocity = speed_deg_s * DEG_TO_RAD
         goal.max_output_velocity = output_speed
         goal.output_space = output_space
         return await self.bridge.send_goal("direct", goal)
+
+    @staticmethod
+    def _movel_parameter(params, name):
+        value = required_float(params, name, positive=True)
+        try:
+            return check_movel_parameter(name, value)
+        except ValueError as error:
+            raise ProtocolError(CODE_INVALID_PARAMS, str(error)) from error
 
     @staticmethod
     def _angular_speed(params: dict[str, Any], name: str,

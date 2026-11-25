@@ -84,7 +84,7 @@ def parse_request(raw: str) -> Request:
 
 POINT_FIELDS = {
     "values", "joint_angles_deg", "position_mm", "rpy_deg", "pose", "pose_mm_deg",
-    "current_joint_angles", "start_joint_angles_deg", "target_joint_angles_deg",
+    "start_joint_angles_deg", "target_joint_angles_deg",
     "error_joint_angles_deg", "raw_protocol_positions_deg", "target_output_deg",
     "target_output_angles_deg", "positions_deg", "joints_deg", "joints",
     "points", "tool_xyz_mm", "target_pose",
@@ -120,7 +120,7 @@ def required_float(params: dict[str, Any], name: str, *, positive: bool = False)
         raise ProtocolError(CODE_INVALID_PARAMS, f"{name} 必须是数字")
     try:
         value = float(params[name])
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ProtocolError(CODE_INVALID_PARAMS, f"{name} 必须是数字") from exc
     if not math.isfinite(value) or (positive and value <= 0.0):
         suffix = "大于 0 的有限数字" if positive else "有限数字"
@@ -141,7 +141,7 @@ def required_vector(
             raise ProtocolError(CODE_INVALID_PARAMS, f"{name}[{index}] 必须是数字")
         try:
             number = float(item)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ProtocolError(CODE_INVALID_PARAMS, f"{name}[{index}] 必须是数字") from exc
         if not math.isfinite(number):
             raise ProtocolError(CODE_INVALID_PARAMS, f"{name}[{index}] 必须是有限数字")

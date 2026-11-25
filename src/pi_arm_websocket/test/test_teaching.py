@@ -138,11 +138,6 @@ def test_manual_validation_conflict_and_corrupt_file(model,tmp_path):
     with pytest.raises(ProtocolError,match='已变化'):call(b,**args)
     with pytest.raises(ProtocolError,match='名称已存在'):call(b,**dict(args,revision=1))
     assert b.points.list()==data
-    wrong_units=dict(exported, points=[dict(point, id='second', name='external', units='rad')])
-    for commit in (False, True):
-        with pytest.raises(ProtocolError, match='external'):
-            call(b,'point_import',document=wrong_units,revision=2,conflict='update',commit=commit)
-        assert b.points.list()==data
     b.points.path.write_text('{broken')
     with pytest.raises(ProtocolError,match='损坏'):call(b,**dict(args,revision=1))
     assert b.points.path.read_text()=='{broken'
@@ -180,6 +175,11 @@ def test_point_update_import_transaction_and_lossless_export(model,tmp_path):
     assert data['points'][0]['revision']==2
     exported=json.loads(call(b,'point_export')['content'])
     assert exported['points'][0]['values']==[1.23456789]*6
+    wrong_units=dict(exported, points=[dict(point, id='second', name='external', units='rad')])
+    for commit in (False, True):
+        with pytest.raises(ProtocolError, match='external'):
+            call(b,'point_import',document=wrong_units,revision=2,conflict='update',commit=commit)
+        assert b.points.list()==data
     check=call(b,'point_import',document=exported,revision=2,conflict='skip')
     assert check['skipped']==1 and b.points.list()==data
     bad=json.loads(json.dumps(exported));bad['points'].append(dict(point,id='second',name='invalid',values=[True]*6))
