@@ -603,9 +603,15 @@
         active = Boolean(run?.run_id && !terminal.has(run.status));
       $('executionName').textContent = run?.run_id ?
         `${run.name} · ${{sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'}[run.mode]||'执行任务'}` : '无程序或脚本运行';
-      $('executionDetail').textContent = run?.run_id ?
-        `${statuses[run.status]||run.status} · 步骤 ${run.step_index||0}/${run.step_count||'—'} · ${run.message||''}${run.status==='STOPPING'?' · 等待停止确认':''}` :
-        '';
+      const detail = [];
+      if (run?.run_id) {
+        detail.push(`${active ? '' : '上次运行'}${statuses[run.status] || run.status}`);
+        if (run.step_index) detail.push(`步骤 ${run.step_index}${run.step_count ? '/' + run.step_count : ''}`);
+        if (run.message) detail.push(run.message);
+      }
+      if (run?.status === 'STOPPING') detail.push('正在确认停止');
+      else if (run?.stop_unconfirmed) detail.push('点击“停止运动”重新确认');
+      $('executionDetail').textContent = detail.join(' · ');
       $('executionPause').disabled = !active || !['RUNNING', 'PAUSING'].includes(run.status);
       $('executionResume').disabled = !active || run.status !== 'PAUSED';
       $('executionStop').disabled = gate.connectionState !== 'connected' || next?.read_only;

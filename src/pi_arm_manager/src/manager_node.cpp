@@ -209,12 +209,12 @@ public:
       "/pi_arm/stop_motion",
       std::bind(
         &ManagerNode::stop_callback, this, std::placeholders::_1,
-        std::placeholders::_2));
+        std::placeholders::_2), rmw_qos_profile_services_default, service_group_);
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(1.0, state_rate_));
     state_timer_ = create_wall_timer(
       std::chrono::duration_cast<std::chrono::milliseconds>(period),
-      std::bind(&ManagerNode::publish_state, this));
+      std::bind(&ManagerNode::publish_state, this), action_group_);
 
     RCLCPP_INFO(
       get_logger(),
@@ -907,6 +907,14 @@ private:
       const auto state = aggregate_state(hardware_, task_);
       if (task_claimed_.load()) {
         hardware_stop_reason = motion_stop_reason_for_robot_state(state);
+        if (hardware_stop_reason == MotionStopReason::NONE && hardware_.rejected_motion_lease != 0U &&
+          hardware_.rejected_motion_lease == task_.task_id &&
+          task_.status == pi_arm_interfaces::msg::TaskState::RUNNING &&
+          motion_stop_priority(stop_reason_.load()) < motion_stop_priority(MotionStopReason::COMMAND_REJECTED))
+        {
+          task_.message = hardware_.diagnostic;
+          hardware_stop_reason = MotionStopReason::COMMAND_REJECTED;
+        }
       }
     }
     if (hardware_stop_reason != MotionStopReason::NONE) {
@@ -914,7 +922,8 @@ private:
         get_logger(),
         "stopping active task due to hardware state change: %s",
         motion_stop_reason_name(hardware_stop_reason));
-      request_stop(hardware_stop_reason);
+      request_stop(hardware_stop_reason, "", nullptr,
+        hardware_stop_reason == MotionStopReason::COMMAND_REJECTED ? message->rejected_motion_lease : 0U);
     }
   }
 
@@ -1994,6 +2003,11 @@ private:
       result->success = outcome.success;
       result->code = outcome.code;
       result->message = outcome.message;
+      if (reason == MotionStopReason::COMMAND_REJECTED) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        result->message = task_.message;
+        if (outcome.code == 3006) {result->message += "；" + hold_detail;}
+      }
       finish_task(outcome.task_status, outcome.code, result->message);
       RCLCPP_WARN(
         get_logger(), "%s terminated by %s: code=%d message=%s",
@@ -2065,11 +2079,13 @@ private:
   }
 
   bool request_stop(
-    const MotionStopReason reason, const std::string & expected_token = "", std::string * detail = nullptr)
+    const MotionStopReason reason, const std::string & expected_token = "", std::string * detail = nullptr,
+    std::uint64_t expected_task = 0U)
   {
     // Block new claims until the hardware stop/hold and cancellation finish.
     std::lock_guard<std::mutex> command_lock(command_mutex_);
     if (!expected_token.empty() && expected_token != control_token_) {return true;}
+    if (expected_task && (!task_claimed_.load() || active_task_id() != expected_task)) {return true;}
     control_token_.clear();
     if (shutting_down_.load() && reason != MotionStopReason::NODE_SHUTDOWN) {
       if (detail) {*detail = "controller is shutting down";}

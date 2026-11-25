@@ -41,6 +41,7 @@ class Fixture(Node):
         self.sent_at=0.;self.disarmed_at=None;self.armed=False;self.stable_from=None
         self.arm_requests=[];self.follow_count=0;self.hold_failed=False;self.drifted=False;self.faulted=False
         self.events=[]
+        self.rejected_lease=0
         self.controller_requested=threading.Event();self.controller_canceled=threading.Event()
         self.pub=self.create_publisher(HardwareState,'/test/hardware_state',qos_profile_sensor_data)
         self.feedback_timer = self.create_timer(.02,self.publish,callback_group=self.group)
@@ -83,6 +84,8 @@ class Fixture(Node):
             response.success=False;response.armed=False;response.message='synthetic hold ACK loss'
         else:
             response.success=True;response.armed=request.armed;response.message='synthetic arm service'
+            if not request.armed and request.hold_position and request.lease_id == 0:
+                self.rejected_lease=0
             if request.armed:
                 self.armed=True;self.disarmed_at=None
             elif self.armed:
@@ -131,6 +134,10 @@ class Fixture(Node):
         m.motor_fresh=[True]*6;m.motor_error_codes=[0]*6;m.motor_ages_sec=[0.]*6
         if self.faulted:m.errors[0]=True;m.motor_errors[0]=True
         m.calibrated=True;m.kinematics_valid=True;m.control_permitted=True
+        if self.rejected_lease:
+            m.rejected_motion_lease=self.rejected_lease
+            m.diagnostic='J3 轨迹采样越界'
+            m.control_permitted=False
         m.raw_protocol_positions_deg=[0.]*6;m.raw_output_positions_rad=[0.]*6
         self.pub.publish(m)
 
@@ -247,8 +254,8 @@ def main():
                     (armed,hold,lease) for armed,hold in releases],(mode,node.arm_requests)
                 print('PASS',mode,'success=',result.success,'arrival=',arrival,flush=True)
 
-            for mode in ('in_motion','action_cancel','late_stop','hold_failure','hardware_fault'):
-                node.mode='in_motion' if mode in ('action_cancel','hardware_fault') else mode
+            for mode in ('in_motion','action_cancel','late_stop','hold_failure','command_rejected','hardware_fault'):
+                node.mode='in_motion' if mode in ('action_cancel','command_rejected','hardware_fault') else mode
                 node.armed=False;node.goal=None;node.positions=[0.]*6;node.hold_failed=False
                 node.arm_requests.clear();node.events.clear();node.controller_requested.clear();node.controller_canceled.clear()
                 time.sleep(.4)
@@ -257,6 +264,7 @@ def main():
                 handle=await_future(node.client.send_goal_async(goal));assert handle.accepted,mode
                 assert node.controller_requested.wait(5),mode
                 if mode=='hardware_fault':node.faulted=True
+                elif mode=='command_rejected':node.rejected_lease=node.arm_requests[0][2]
                 elif mode=='action_cancel':
                     assert await_future(handle.cancel_goal_async()).goals_canceling
                 else:
@@ -276,6 +284,8 @@ def main():
                 if mode=='hold_failure':
                     assert not result.success and result.code==3006 and result.message=='synthetic hold ACK loss',result
                 elif mode=='hardware_fault':assert not result.success and result.code==3102,result
+                elif mode=='command_rejected':
+                    assert not result.success and result.code==3001 and result.message=='J3 轨迹采样越界',result
                 elif mode=='action_cancel':assert result.success,result
                 else:assert not result.success and result.code==3003,result
                 print('PASS stop-and-hold',mode,node.arm_requests,flush=True)

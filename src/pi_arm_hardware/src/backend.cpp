@@ -3,6 +3,7 @@
 #include "pi_arm_hardware/software_zero.hpp"
 
 #include "pi_arm_transmission/config_loader.hpp"
+#include "pi_arm_transmission/joint_command_limits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -398,12 +400,16 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     const auto stop_status = driver_->motion_stop_status();
     const bool stopping = stop_status == pi_arm_can::MotionStopStatus::PENDING;
     const auto hold_failure = std::atomic_load(&stop_hold_failure_);
+    const auto rejected = std::atomic_load(&rejected_motion_);
+    sample.rejected_motion_lease = rejected ? rejected->lease : 0U;
     const bool stop_failed = stop_status == pi_arm_can::MotionStopStatus::FAILED || hold_failure;
     sample.motion_stop_pending = stopping;
     sample.motion_stop_failed = stop_failed;
     if (stop_failed) {
       sample.error_message = hold_failure ? *hold_failure : "STOP UNCONFIRMED: retry Stop; motion is inhibited";
       sample.has_error.assign(kAxisCount, true);
+    } else if (rejected && sample.kinematics_valid && all_fresh && !any_motor_error) {
+      sample.error_message = rejected->reason;
     } else if (stopping) {
       sample.error_message = "waiting for motor stop acknowledgements";
     }
@@ -418,7 +424,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     sample.control_permitted = active_.load() && sample.connected &&
       generation == driver_->connection_generation() && !sample.teaching_active &&
       config_.allow_real_control && calibration_.valid && sample.kinematics_valid &&
-      all_enabled && all_fresh && !any_motor_error && !stopping && !stop_failed;
+      all_enabled && all_fresh && !any_motor_error && !stopping && !stop_failed && !rejected;
 
     feedback_generation_.store(generation);
     control_permitted_.store(sample.control_permitted);
@@ -450,7 +456,8 @@ bool RealBackend::read(HardwareSample & sample) noexcept
 }
 
 MotionArmResult RealBackend::disarm_motion(
-  const std::uint64_t lease_id, const bool retry_stop, const std::uint64_t feedback_hold_epoch) noexcept
+  const std::uint64_t lease_id, const bool retry_stop, const std::uint64_t feedback_hold_epoch,
+  const std::string & command_error) noexcept
 {
   std::lock_guard<std::mutex> lock(motion_mutex_);
   if (feedback_hold_epoch != 0U && feedback_hold_epoch != stop_hold_epoch_.load()) {
@@ -462,6 +469,10 @@ MotionArmResult RealBackend::disarm_motion(
   }
   if (!motion_write_gate_.disarm(lease_id)) {
     return {false, true, "motion lease does not match the active lease"};
+  }
+  if (!command_error.empty()) {
+    std::atomic_store(&rejected_motion_,
+      std::make_shared<const RejectedMotion>(RejectedMotion{lease_id, command_error}));
   }
   stop_hold_active_.store(false);
   if (driver_ && (normal_motion_sent_ ||
@@ -532,6 +543,7 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       normal_motion_sent_ = false;
       stop_hold_active_.store(false);
       std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
+      std::atomic_store(&rejected_motion_, std::shared_ptr<const RejectedMotion>{});
       ++stop_hold_epoch_;
       return {true, false, "motors remain disabled; no position hold enabled"};
     }
@@ -570,6 +582,7 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
     if (!driver_->hold_positions(commands, generation, detail)) {return fail(detail);}
     normal_motion_sent_ = true;
     std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
+    std::atomic_store(&rejected_motion_, std::shared_ptr<const RejectedMotion>{});
     stop_hold_active_.store(true);
     ++stop_hold_epoch_;
     return {true, false, "motion stopped; captured encoder positions held"};
@@ -638,6 +651,9 @@ MotionArmResult RealBackend::set_motion_armed(
   }
 
   std::lock_guard<std::mutex> lock(motion_mutex_);
+  if (const auto rejected = std::atomic_load(&rejected_motion_)) {
+    return {false, false, rejected->reason};
+  }
   if (driver_ && (driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::PENDING ||
     driver_->motion_stop_status() == pi_arm_can::MotionStopStatus::FAILED))
   {return {false, false, "motor stop pending/unconfirmed"};}
@@ -704,7 +720,8 @@ bool RealBackend::write(
     return false;
   }
 
-  if (!motion_write_gate_.armed()) {
+  const auto lease_id = motion_write_gate_.active_lease_id();
+  if (lease_id == 0U) {
     motion_write_gate_.observe_idle(positions_rad, velocities_rad_s);
     return true;
   }
@@ -712,6 +729,12 @@ bool RealBackend::write(
     disarm_motion(0U);
     return true;
   }
+  const auto reject_sample = [&](const std::string & reason) {
+      log_write_reject("%s", reason.c_str());
+      disarm_motion(lease_id, false, 0U, reason);
+      // 指令拒绝只结束本次轨迹。控制循环继续采集反馈并提供停止服务。
+      return true;
+    };
   if (!std::all_of(positions_rad.begin(), positions_rad.end(), [](double value) {
       return std::isfinite(value);
     }) ||
@@ -719,11 +742,8 @@ bool RealBackend::write(
       return std::isfinite(value);
     }))
   {
-    log_write_reject("write rejected: armed command contains a non-finite value");
-    disarm_motion(0U);
-    return false;
+    return reject_sample("轨迹采样含有无效的关节角或速度");
   }
-  const auto lease_id = motion_write_gate_.active_lease_id();
   const auto generation = motion_generation_.load();
   pi_arm_transmission::Vector6 recovery_start{};
   double output_speed_limit = 0.0;
@@ -741,29 +761,18 @@ bool RealBackend::write(
     pi_arm_transmission::Vector6 joint_positions{};
     pi_arm_transmission::Vector6 joint_velocities{};
     for (std::size_t index = 0; index < kAxisCount; ++index) {
-      if (!std::isfinite(positions_rad[index]) || !std::isfinite(velocities_rad_s[index])) {
-        log_write_reject(
-          "write rejected: non-finite command at joint[%zu] pos=%.17g vel=%.17g",
-          index, positions_rad[index], velocities_rad_s[index]);
-        disarm_motion(0U);
-        return false;
-      }
       const double lower = config_.joint_lower_limits_rad[index];
       const double upper = config_.joint_upper_limits_rad[index];
       const double tolerance = config_.joint_feedback_tolerances_rad[index];
-      // JTC may interpolate from measured feedback in the allowance region.
-      // Accept only that captured start envelope, and project transmitted
-      // targets onto the standard command range. Never send out-of-range q.
-      if (positions_rad[index] < std::min(lower, recovery_start[index]) - 1e-12 ||
-        positions_rad[index] > std::max(upper, recovery_start[index]) + 1e-12 ||
-        positions_rad[index] < lower - tolerance || positions_rad[index] > upper + tolerance)
+      if (!pi_arm_transmission::valid_interpolated_position(
+          positions_rad[index], recovery_start[index], lower, upper, tolerance))
       {
-        log_write_reject(
-          "write rejected: position limit exceeded at joint[%zu] pos=%.17g lim=[%.17g,%.17g]",
-          index, positions_rad[index],
-          config_.joint_lower_limits_rad[index], config_.joint_upper_limits_rad[index]);
-        disarm_motion(0U);
-        return false;
+        std::ostringstream message;
+        message.precision(9);
+        message << "J" << index + 1 << " 轨迹采样越界，采样 " << positions_rad[index] * 180.0 / M_PI
+                << "°，起点 " << recovery_start[index] * 180.0 / M_PI << "°，关节限位 ["
+                << lower * 180.0 / M_PI << ", " << upper * 180.0 / M_PI << "]°";
+        return reject_sample(message.str());
       }
       joint_positions[index] = std::clamp(positions_rad[index], lower, upper);
       joint_velocities[index] = clamp_joint_velocity(
@@ -773,32 +782,25 @@ bool RealBackend::write(
     pi_arm_transmission::Vector6 output_positions{};
     auto status = kinematics_.joint_to_output_position(joint_positions, output_positions);
     if (!status) {
-      log_write_reject(
-        "write rejected: cable position mapping failed (%s axis=%zu value=%.17g)",
-        pi_arm_transmission::to_string(status.error), status.axis, status.value);
-      disarm_motion(0U);
-      return false;
+      return reject_sample(std::string("轨迹绳索位置换算失败：") +
+        pi_arm_transmission::to_string(status.error) + "，轴 " + std::to_string(status.axis));
     }
     status = kinematics_.check_output_position_limits(output_positions);
     if (!status) {
       const std::size_t index = status.axis - 1U;
       const auto & limit = kinematics_.parameters().output_limits[index];
-      log_write_reject(
-        "write rejected: output-shaft limit exceeded at motor[%zu] value=%.17g lim=[%.17g,%.17g]",
-        status.axis, status.value, limit.lower_position_rad, limit.upper_position_rad);
-      disarm_motion(0U);
-      return false;
+      std::ostringstream message;
+      message << "电机 " << status.axis << " 输出轴轨迹越界，采样 " << status.value
+              << " rad，限位 [" << limit.lower_position_rad << ", " << limit.upper_position_rad << "] rad";
+      return reject_sample(message.str());
     }
 
     pi_arm_transmission::Vector6 output_velocities{};
     status = kinematics_.joint_to_output_velocity(
       joint_positions, joint_velocities, output_velocities);
     if (!status) {
-      log_write_reject(
-        "write rejected: cable velocity mapping failed (%s axis=%zu value=%.17g)",
-        pi_arm_transmission::to_string(status.error), status.axis, status.value);
-      disarm_motion(0U);
-      return false;
+      return reject_sample(std::string("轨迹绳索速度换算失败：") +
+        pi_arm_transmission::to_string(status.error) + "，轴 " + std::to_string(status.axis));
     }
 
     std::vector<pi_arm_can::PositionCommand> commands;

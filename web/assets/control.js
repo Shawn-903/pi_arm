@@ -120,6 +120,7 @@ function refreshControlGate() {
     !lastState?.commissioning &&
     !lastState?.read_only &&
     !lastState?.teaching_active &&
+    !lastState?.execution?.stop_unconfirmed &&
     acceptedTaskId === null &&
     acceptedRunId === null &&
     fresh &&

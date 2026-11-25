@@ -37,6 +37,7 @@ if(BUILD_TESTING)
   target_include_directories(test_arrival_check PRIVATE include)
   ament_add_gtest(test_direct_move_validation test/test_direct_move_validation.cpp)
   target_include_directories(test_direct_move_validation PRIVATE include)
+  ament_target_dependencies(test_direct_move_validation pi_arm_transmission)
   ament_add_gtest(test_trajectory_preparation
     test/test_trajectory_preparation.cpp src/trajectory_preparation.cpp)
   target_include_directories(test_trajectory_preparation PRIVATE include src)

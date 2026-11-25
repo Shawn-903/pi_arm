@@ -120,6 +120,20 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.submit(session, request, max_speed=3.0)
 
+    async def test_rejected_manual_target_releases_without_stopping_hardware(self):
+        async def reject(command, params):
+            raise ValueError("点位不存在")
+
+        self.adapter.resolve = reject
+        with self.assertRaisesRegex(ValueError, "点位不存在"):
+            await self.engine.command("move_to_point", dict(
+                point="missing", motion="movej", request_id=uuid.uuid4().hex))
+        state = self.engine.state()
+        self.assertEqual((state["status"], state["message"]), ("FAILED", "点位不存在"))
+        self.assertFalse(state["stop_unconfirmed"])
+        self.assertEqual((self.adapter.token, self.adapter.moves, self.adapter.stop_count), ("", [], 0))
+        await self.open()
+
     async def test_pause_wait_preserves_time_and_ownership(self):
         session = await self.open()
         step = await self.submit(session, command="wait", seconds=0.3)
@@ -282,6 +296,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.adapter.stop_failed = True
         await self.engine.command("execution_stop", {})
         self.assertFalse(self.engine.state()["stop_confirmed"])
+        self.assertTrue(self.engine.state()["stop_unconfirmed"])
         self.assertEqual(self.engine.state()["status"], "FAILED")
         self.assertEqual(len(self.adapter.moves), 1)
         with self.assertRaises(ExecutionError):
@@ -296,6 +311,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retry, duplicate)
         self.assertEqual(self.adapter.stop_count, count + 1)
         self.assertTrue(retry["stop_confirmed"])
+        self.assertFalse(self.engine.state()["stop_unconfirmed"])
         self.assertEqual((retry["code"], retry["message"]), (0, "停止已确认"))
         self.assertFalse(self.store.get("runs", retry["run_id"])["stop_confirmed"])
         await self.open()

@@ -12,4 +12,5 @@ uint64 task_id
 int32 code
 string message
 bool stop_confirmed
+bool stop_unconfirmed
 string controller_instance_id

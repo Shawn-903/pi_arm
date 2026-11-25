@@ -29,6 +29,8 @@ bool teaching_active
 bool control_permitted
 bool motion_stop_pending
 bool motion_stop_failed
+# Task whose trajectory sample was rejected by the hardware writer. Zero when clear.
+uint64 rejected_motion_lease
 string calibration_id
 float64[] raw_protocol_positions_deg
 float64[] raw_output_positions_rad

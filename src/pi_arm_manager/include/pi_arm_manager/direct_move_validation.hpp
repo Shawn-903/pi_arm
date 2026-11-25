@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "pi_arm_transmission/joint_command_limits.hpp"
+
 namespace pi_arm_manager
 {
 
@@ -37,8 +39,8 @@ inline double direct_result_timeout(
 
 inline double direct_hold_position(const std::string & name, const JointLimits & bounds, double measured)
 {
-  constexpr double kHoldToleranceDeg = 0.5;
-  constexpr double kHoldToleranceRad = kHoldToleranceDeg * M_PI / 180.0;
+  using pi_arm_transmission::kHoldToleranceDeg;
+  using pi_arm_transmission::kHoldToleranceRad;
   if (measured < bounds.lower - kHoldToleranceRad || measured > bounds.upper + kHoldToleranceRad) {
     std::ostringstream message;
     message.precision(17);

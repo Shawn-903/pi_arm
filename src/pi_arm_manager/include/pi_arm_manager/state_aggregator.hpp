@@ -65,7 +65,8 @@ inline uint8_t aggregate_state(
     return pi_arm_interfaces::msg::RobotState::DISABLED;
   }
   if (!hardware.control_permitted) {
-    if (hardware.motion_stop_pending && task.status == pi_arm_interfaces::msg::TaskState::RUNNING) {
+    const bool rejected = hardware.rejected_motion_lease != 0U && hardware.rejected_motion_lease == task.task_id;
+    if ((hardware.motion_stop_pending || rejected) && task.status == pi_arm_interfaces::msg::TaskState::RUNNING) {
       return pi_arm_interfaces::msg::RobotState::RUNNING;
     }
     return pi_arm_interfaces::msg::RobotState::DISABLED;

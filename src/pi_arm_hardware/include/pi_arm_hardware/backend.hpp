@@ -69,6 +69,7 @@ struct HardwareSample
   bool control_permitted{false};
   bool motion_stop_pending{false};
   bool motion_stop_failed{false};
+  std::uint64_t rejected_motion_lease{0};
   std::string calibration_id;
   std::vector<double> raw_protocol_positions_deg;
   std::vector<double> raw_output_positions_rad;
@@ -160,7 +161,7 @@ public:
 private:
   MotionArmResult stop_and_hold(const std::vector<std::uint8_t> & motor_ids) noexcept;
   MotionArmResult disarm_motion(std::uint64_t lease_id, bool retry_stop = false,
-    std::uint64_t feedback_hold_epoch = 0U) noexcept;
+    std::uint64_t feedback_hold_epoch = 0U, const std::string & command_error = {}) noexcept;
   // CAN 目标提交与租约变更共用此锁，防止停止后漏发旧目标。
   // 等待应答前必须释放该锁；read()/write() 不等待应答。
   std::mutex motion_mutex_;
@@ -170,6 +171,12 @@ private:
   bool normal_motion_sent_{false};
   std::atomic_bool stop_hold_active_{false};
   std::shared_ptr<const std::string> stop_hold_failure_;
+  struct RejectedMotion
+  {
+    std::uint64_t lease;
+    std::string reason;
+  };
+  std::shared_ptr<const RejectedMotion> rejected_motion_;
   std::atomic_uint64_t stop_hold_epoch_{1U};
   using MotorSnapshot = std::unordered_map<std::uint8_t, pi_arm_can::MotorState>;
   bool axis_test_raw_ready(bool require_still, MotorSnapshot * feedback = nullptr) const;

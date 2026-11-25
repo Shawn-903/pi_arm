@@ -106,7 +106,9 @@ int main(int argc, char **argv) {
       << " fresh=" << std::count(s.motor_fresh.begin(), s.motor_fresh.end(), true)
       << " joint_permit=" << s.joint_test_permitted << " active=" << b.axis_test_active()
       << " stop_pending=" << s.motion_stop_pending << " stop_failed=" << s.motion_stop_failed
-      << " error=" << s.kinematics_error_code << " detail=" << detail + " | " + b.axis_test_status() << std::endl;
+      << " rejected=" << s.rejected_motion_lease
+      << " error=" << s.kinematics_error_code << " detail=" << detail + " | " + b.axis_test_status()
+      << " | " << s.error_message << std::endl;
   }
   b.cleanup();
 }

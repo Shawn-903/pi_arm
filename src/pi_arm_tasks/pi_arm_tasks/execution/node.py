@@ -41,8 +41,15 @@ class Adapter:
         state = self.bridge.state_snapshot()
         if state is None or state.controller_instance_id != instance:
             raise ExecutionError(3104, "控制器已重启或状态已过期")
-        if state.state not in (state.READY, state.RUNNING) or not state.hardware.control_permitted:
-            raise ExecutionError(2001, "当前硬件状态不允许运行")
+        hardware = state.hardware
+        if state.state == state.DISCONNECTED or not hardware.connected:
+            raise ExecutionError(2001, "硬件反馈已中断")
+        if (state.state == state.RUNNING and hardware.rejected_motion_lease and
+                hardware.rejected_motion_lease == state.task.task_id):
+            raise ExecutionError(3001, hardware.diagnostic or "驱动拒绝了本次轨迹采样")
+        if state.state not in (state.READY, state.RUNNING) or not hardware.control_permitted:
+            reason = hardware.diagnostic or state.state_name
+            raise ExecutionError(2001, f"当前硬件状态不允许运行（{reason}）")
         if (
             len(state.hardware.fresh) != 6
             or not all(state.hardware.fresh)

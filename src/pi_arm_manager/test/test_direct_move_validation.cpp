@@ -65,6 +65,29 @@ TEST(DirectMoveValidation, ValidatesUnselectedHoldJointAtFullPrecision)
   }
 }
 
+TEST(DirectMoveValidation, InterpolationUsesNearbyFeedbackWithinTheHoldAllowance)
+{
+  using pi_arm_transmission::valid_interpolated_position;
+  constexpr double rad = M_PI / 180.0;
+  const double upper = 85.6 * rad;
+  const double edge = upper + pi_arm_transmission::kHoldToleranceRad;
+  EXPECT_TRUE(valid_interpolated_position(edge, upper, -upper, upper, 3 * rad));
+  EXPECT_FALSE(valid_interpolated_position(std::nextafter(edge, INFINITY), upper, -upper, upper, 3 * rad));
+  for (double sign : {-1.0, 1.0}) {
+    const auto valid = [sign](double position, double start, double feedback = 3.0) {
+        return valid_interpolated_position(sign * position * rad, sign * start * rad,
+                 -85.6 * rad, 85.6 * rad, feedback * rad);
+      };
+    EXPECT_TRUE(valid(85.600129461, 85.599));
+    EXPECT_FALSE(valid(85.600129461, 80.0));
+    EXPECT_FALSE(valid(85.600129461, 85.599, 0.0));
+    EXPECT_FALSE(valid(86.101, 85.61));
+    EXPECT_TRUE(valid(86.5, 87.0));
+    EXPECT_FALSE(valid(87.01, 87.0));
+    EXPECT_FALSE(valid(88.61, 88.7));
+  }
+}
+
 TEST(DirectMoveValidation, RejectsIncompleteDuplicateUnknownOrNonfiniteFeedback)
 {
   const std::map<std::string, JointLimits> limits{

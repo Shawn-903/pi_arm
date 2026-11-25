@@ -247,8 +247,29 @@ def main():
                             time.sleep(.01)
                         sent = len(emulator.frames_for(0xa4))
                         assert sent == 6
-                        command(p, f'write_target {axis} {sign*(bound+1)}', ok=False)
+                        command(p, f'write_target {axis} {sign*(bound+1)}')
+                        state, reason = command(p, 'read')
+                        assert state['rejected'] != '0' and state['control'] == '0', reason
+                        assert state['connected'] == '1' and state['fresh'] == '6', reason
+                        assert f'J{axis} 轨迹采样越界' in reason, reason
+                        command(p, 'arm', ok=False)
                         assert len(emulator.frames_for(0xa4)) == sent
+                        command(p, 'stop_hold')
+                        recovered, _ = command(p, 'read')
+                        assert recovered['rejected'] == '0' and recovered['control'] == '1'
+                        command(p, 'arm')
+
+            emulator.reset(protocol_from_joint_degrees(0, -85.599))
+            with backend(executable, calibration) as p:
+                command(p, 'idle')
+                command(p, 'arm')
+                command(p, 'write_target 3 -85.600129461')
+                time.sleep(.1)
+                sent = dict(emulator.frames_for(0xa4))
+                expected = protocol_from_joint_degrees(0, -85.6)
+                assert len(sent) == 6
+                for motor, data in sent.items():
+                    assert abs(struct.unpack('<i', data[4:])[0] / 100 - expected[motor - 1]) <= .011
 
             print('CASE: joint feedback limit inhibits normal control')
             outside = -signs[j4_motor-1]*6*180/math.pi*(wrist_gains[j4_motor])*math.sin(math.radians(35))

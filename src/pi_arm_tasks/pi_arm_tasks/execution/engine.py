@@ -36,7 +36,7 @@ class Engine:
 
     def state(self):
         result = deepcopy(self.active.doc if self.active else self.last)
-        return dict(result, service_instance_id=self.instance_id)
+        return dict(result, service_instance_id=self.instance_id, stop_unconfirmed=self.stop_unconfirmed)
 
     async def db(self, method, *args):
         return await asyncio.to_thread(getattr(self.store, method), *deepcopy(args))
@@ -259,9 +259,14 @@ class Engine:
                     raise ExecutionError(2003, "同一会话只能执行一个任务")
                 try:
                     resolved = await self.adapter.resolve(command, params)
-                except Exception:
-                    if run.doc["mode"] == "manual":
-                        await self.stop(run, "目标校验失败", 1004)
+                except Exception as error:
+                    if run.doc["mode"] == "manual" and not run.abort.is_set():
+                        # 校验在派发前完成，此时只需释放这次新取得的控制权。
+                        run.doc.update(message=str(error), code=getattr(error, "code", 1004))
+                        try:
+                            await self.finish(run, "FAILED")
+                        except Exception:
+                            await self.stop(run, "校验失败后无法释放控制权", 3104)
                     raise
                 if run.abort.is_set():
                     raise ExecutionError(3101, "受理过程中运行已停止")
@@ -312,7 +317,7 @@ class Engine:
                 status="STARTING",
                 phase="idle",
                 step_index=0,
-                step_count=0,
+                step_count=1 if mode == "manual" else 0,
                 task_id=0,
                 code=0,
                 message="",
