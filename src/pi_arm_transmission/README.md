@@ -34,7 +34,7 @@ C = 33.94 / 16.25
 K = (20.25/12.25 + 28.5/17.25) / 2
 
 phi1 = (19.75/16.25) * q1
-R2 = axes.joint_02.joint_radius_mm / axes.joint_02.motor_radius_mm
+R2 = 57.5 / 32.5
 phi2 = R2 * q2
 phi3 = -A*q3 + B*q2
 phi4 = -C*sin(q5) - B*q2

@@ -46,8 +46,8 @@ cable_kinematics:
 
     joint_02:
       model: linear
-      motor_radius_mm: 28.5
-      joint_radius_mm: 16.0
+      motor_radius_mm: 16.25
+      joint_radius_mm: 28.75
 
     joint_04:
       model: synchronized_pair_coupled

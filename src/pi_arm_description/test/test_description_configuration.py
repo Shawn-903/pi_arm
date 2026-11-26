@@ -170,15 +170,14 @@ class DescriptionConfigurationTest(unittest.TestCase):
 
             axis = model["cable_kinematics"]["axes"]["joint_02"]
             limits.pop("motor_02", None)
-            axis.update(motor_radius_mm=16.0, joint_radius_mm=16.0)
-            before = ranges()
-            axis["motor_radius_mm"] = 28.5
-            after = ranges()
-            self.assertEqual(before[1], [-1.758, 1.758])
-            self.assertEqual(after[1], [-0.987, 0.987])
-            self.assertEqual(before[:1] + before[2:], after[:1] + after[2:])
+            configured = ranges()
+            self.assertEqual(configured[1], [-3.110, 3.110])
+            axis["joint_radius_mm"] = axis["motor_radius_mm"]
+            one_to_one = ranges()
+            self.assertEqual(one_to_one[1], [-1.758, 1.758])
+            self.assertEqual(configured[:1] + configured[2:], one_to_one[:1] + one_to_one[2:])
             limits["motor_02"] = {"lower_position_rad": -0.5, "upper_position_rad": 2.0}
-            self.assertEqual(ranges()[1], [-0.5, 0.987])
+            self.assertEqual(ranges()[1], [-0.5, 1.758])
 
     def test_invalid_source_joint_limits_are_reported(self):
         model = yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))
