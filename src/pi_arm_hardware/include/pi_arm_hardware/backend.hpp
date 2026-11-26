@@ -172,7 +172,8 @@ private:
   pi_arm_transmission::Vector6 recovery_start_{};
   double output_speed_limit_rad_s_{0.08726646259971647};
   bool normal_motion_sent_{false};
-  std::atomic_bool stop_hold_active_{false};
+  // One bit per configured actuator whose measured position was held and confirmed.
+  std::atomic_uint32_t held_motor_mask_{0};
   std::shared_ptr<const std::string> stop_hold_failure_;
   struct RejectedMotion
   {

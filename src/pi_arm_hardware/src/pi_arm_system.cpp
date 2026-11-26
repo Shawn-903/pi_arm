@@ -412,6 +412,16 @@ void PiArmSystem::start_auxiliary_node()
       response->success = result.success;
       response->armed = result.armed;
       response->message = result.message;
+      if (!result.success && request->hold_position) {
+        std::lock_guard<std::mutex> sample_lock(sample_mutex_);
+        const auto & sample = latest_sample_;
+        if (!sample.kinematics_valid && !sample.kinematics_error_code.empty() &&
+          sample.motor_fresh.size() == joint_names_.size() &&
+          std::all_of(sample.motor_fresh.begin(), sample.motor_fresh.end(), [](bool fresh) {return fresh;}))
+        {
+          response->message += " (" + sample.kinematics_error_code + ": " + sample.kinematics_error_message + ")";
+        }
+      }
       if (result.success) {
         RCLCPP_INFO(
           node_->get_logger(), "position-write gate armed=%d lease=%llu: %s",
@@ -421,7 +431,7 @@ void PiArmSystem::start_auxiliary_node()
         RCLCPP_WARN(
           node_->get_logger(), "position-write gate rejected armed=%d lease=%llu: %s",
           request->armed ? 1 : 0,
-          static_cast<unsigned long long>(request->lease_id), result.message.c_str());
+          static_cast<unsigned long long>(request->lease_id), response->message.c_str());
       }
     });
   state_timer_ = node_->create_wall_timer(

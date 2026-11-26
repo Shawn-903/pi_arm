@@ -12,14 +12,14 @@ cable_kinematics:
   # This is NOT motor_direction (protocol encoder -> output shaft, in URDF).
   # ROS vector order remains joint_01, joint_02, joint_04, joint_05, joint_06, joint_09.
   # swap_wrist_channels changes only the two wrist cable-to-joint assignments.
-  # After editing, restart and capture the software zero at the packing pose.
+  # At startup the saved reference angles and encoder readings determine the offsets.
   output_directions:
     motor_01: 1
     motor_02: 1
     motor_03: -1
     motor_04: -1
     motor_05: 1
-    motor_06: -1
+    motor_06: 1
 
   validation:
     asin_domain_tolerance: 1.0e-12

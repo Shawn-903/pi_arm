@@ -79,6 +79,19 @@ def main():
                 if not confirmed:
                     assert "保持反馈超时" in warning.inner_text()
                     assert "停止失败" in page.locator("#commandLog").text_content()
+            reference_hint, enable_hint = page.evaluate("""() => {
+              const hint = document.getElementById('operatorHint');
+              handleMessage({...fake, kinematics_valid:false, motion_stop_failed:true,
+                kinematics_error:{code:'OUTPUT_POSITION_LIMIT',axis:3}});
+              const reference = hint.textContent;
+              handleMessage({...fake, robot_state:'DISABLED', control_permitted:false,
+                motor_enabled:[true,true,true,true,true,false]});
+              const enable = hint.textContent;
+              handleMessage(fake);
+              return [reference, enable];
+            }""")
+            assert "CAN 3" in reference_hint and "打包" in reference_hint
+            assert "使能" in enable_hint
             for space, axis, sign, delta in [
                 ("joint", 4, 1, 0.2),
                 ("position", 1, -1, 0.5),

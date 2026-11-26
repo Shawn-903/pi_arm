@@ -50,6 +50,11 @@ std::vector<std::uint8_t> selected_motor_ids(
   return result;
 }
 
+bool motor_is_enabled(const pi_arm_can::MotorState & state)
+{
+  return state.motor_state == 0x00U || state.motor_state == 0x30U;
+}
+
 }  // namespace
 
 RealBackend::RealBackend(BackendConfig config)
@@ -189,6 +194,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     std::array<bool, kAxisCount> angle_valid{};
     std::array<bool, kAxisCount> velocity_valid{};
     std::array<bool, kAxisCount> motor_enabled{};
+    std::uint32_t enabled_mask = 0;
     std::array<bool, kAxisCount> motor_error{};
     std::array<bool, kAxisCount> motor_in_motion{};
     std::array<bool, kAxisCount> motor_fresh{};
@@ -219,7 +225,8 @@ bool RealBackend::read(HardwareSample & sample) noexcept
           protocol_velocity_to_output_rad_s(state.protocol_speed_dps, actuator);
       }
       if (state.status1_valid) {
-        motor_enabled[index] = state.motor_state == 0x00U || state.motor_state == 0x30U;
+        motor_enabled[index] = motor_is_enabled(state);
+        if (motor_enabled[index]) {enabled_mask |= 1U << index;}
         motor_error[index] = state.error_state != 0U;
         motor_error_codes[index] = state.error_state;
       }
@@ -421,20 +428,23 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       sample.error_message = sample.kinematics_error_message;
     }
     sample.teaching_active = teaching_active_.load();
-    sample.control_permitted = active_.load() && sample.connected &&
+    const bool feedback_ready = active_.load() && sample.connected &&
       generation == driver_->connection_generation() && !sample.teaching_active &&
       config_.allow_real_control && calibration_.valid && sample.kinematics_valid &&
-      all_enabled && all_fresh && !any_motor_error && !stopping && !stop_failed && !rejected;
+      all_fresh && !any_motor_error && !stopping && !stop_failed && !rejected;
+    sample.control_permitted = feedback_ready && all_enabled;
 
     feedback_generation_.store(generation);
     control_permitted_.store(sample.control_permitted);
-    const bool commissioning_hold = config_.commissioning && stop_hold_active_.load() &&
+    const auto held = held_motor_mask_.load();
+    const bool confirmed_hold = feedback_ready && held != 0 && held == enabled_mask;
+    const bool commissioning_hold = config_.commissioning && held != 0 &&
       all_fresh && !any_motor_error && !stop_failed &&
       std::all_of(axis_test_commands_.begin(), axis_test_commands_.end(), [&](const auto & command) {
         const auto & state = snapshot.at(command.motor_id);
-        return state.motor_state == 0x00U || state.motor_state == 0x30U;
+        return motor_is_enabled(state);
       });
-    if (!sample.control_permitted && !axis_test_active_ && !commissioning_hold &&
+    if (!sample.control_permitted && !confirmed_hold && !axis_test_active_ && !commissioning_hold &&
       !(sample.teaching_active && !motion_write_gate_.armed())) {
       // Feedback, calibration and kinematics validity are independent of an
       // accepted motion lease. Losing any prerequisite revokes the lease and
@@ -464,7 +474,7 @@ MotionArmResult RealBackend::disarm_motion(
     return {true, motion_write_gate_.armed(), "feedback predates stop/hold transition; recheck next sample"};
   }
   // 用户停止已接管位置保持时，旧任务的清理视为完成；故障、示教和退出用零租约显式释放。
-  if (lease_id != 0U && stop_hold_active_.load() && !motion_write_gate_.armed()) {
+  if (lease_id != 0U && held_motor_mask_.load() != 0 && !motion_write_gate_.armed()) {
     return {true, false, "obsolete trajectory cleanup ignored; stop position remains held"};
   }
   if (!motion_write_gate_.disarm(lease_id)) {
@@ -474,7 +484,7 @@ MotionArmResult RealBackend::disarm_motion(
     std::atomic_store(&rejected_motion_,
       std::make_shared<const RejectedMotion>(RejectedMotion{lease_id, command_error}));
   }
-  stop_hold_active_.store(false);
+  held_motor_mask_.store(0);
   if (driver_ && (normal_motion_sent_ ||
     // Lease zero is an explicit force-stop, including after a process restart
     // when this backend cannot know what target the device last received.
@@ -510,7 +520,7 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
   const auto fail = [&](const std::string & message) {
       const auto failure = std::make_shared<const std::string>("HOLD UNCONFIRMED: " + message);
       std::atomic_store(&stop_hold_failure_, failure);
-      stop_hold_active_.store(false);
+      held_motor_mask_.store(0);
       ++stop_hold_epoch_;
       lock.unlock();
       // 保持条件失效时改走故障停止，并保留本次保持失败的结果。
@@ -530,18 +540,32 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       return fail("cannot close the previous command stream");
     }
     const auto generation = driver_->connection_generation();
-    const auto snapshot = driver_->snapshot();
-    const auto now = std::chrono::steady_clock::now();
-    const bool all_off = std::all_of(motor_ids.begin(), motor_ids.end(), [&](const auto id) {
-        const auto & state = snapshot.at(id);
-        return state.status1_valid && age_seconds(state.status1_update, now) <= config_.state_stale_timeout_sec &&
-               state.motor_state != 0x00U && state.motor_state != 0x30U;
-      });
-    if (all_off) {
-      // 全部电机已关闭时确认停止应答，并保持关闭状态。
-      if (!driver_->stop_motors(motor_ids, &detail)) {return fail(detail);}
+    auto snapshot = driver_->snapshot();
+    auto now = std::chrono::steady_clock::now();
+    std::vector<std::uint8_t> disabled;
+    for (const auto id : motor_ids) {
+      const auto & state = snapshot.at(id);
+      if (state.status1_valid && age_seconds(state.status1_update, now) <= config_.state_stale_timeout_sec &&
+        !motor_is_enabled(state)) {disabled.push_back(id);}
+    }
+    const auto still_disabled = [&](const MotorSnapshot & states) {
+        const auto at = std::chrono::steady_clock::now();
+        return generation == driver_->connection_generation() &&
+          std::all_of(disabled.begin(), disabled.end(), [&](const auto id) {
+            const auto & state = states.at(id);
+            return state.status1_valid && age_seconds(state.status1_update, at) <= config_.state_stale_timeout_sec &&
+                   !motor_is_enabled(state);
+          });
+      };
+    if (!disabled.empty()) {
+      if (!driver_->stop_motors(disabled, &detail)) {return fail(detail);}
+      snapshot = driver_->snapshot();
+      now = std::chrono::steady_clock::now();
+      if (!still_disabled(snapshot)) {return fail("motor power state changed during stop");}
+    }
+    if (disabled.size() == motor_ids.size()) {
       normal_motion_sent_ = false;
-      stop_hold_active_.store(false);
+      held_motor_mask_.store(0);
       std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
       std::atomic_store(&rejected_motion_, std::shared_ptr<const RejectedMotion>{});
       ++stop_hold_epoch_;
@@ -553,7 +577,9 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       return fail("normal control reference/kinematics unavailable");
     }
     std::vector<pi_arm_can::PositionCommand> commands;
-    for (const auto & actuator : config_.actuators) {
+    std::uint32_t hold_mask = 0;
+    for (std::size_t i = 0; i < config_.actuators.size(); ++i) {
+      const auto & actuator = config_.actuators[i];
       if (std::find(motor_ids.begin(), motor_ids.end(), actuator.motor_id) == motor_ids.end()) {continue;}
       const auto & state = snapshot.at(actuator.motor_id);
       const auto motor = "CAN " + std::to_string(actuator.motor_id) + ": ";
@@ -568,24 +594,34 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       if (!state.status1_valid || age_seconds(state.status1_update, now) > config_.state_stale_timeout_sec) {
         return fail(motor + "missing or stale 0x9A motor status at hold capture");
       }
-      if (state.error_state != 0 || (state.motor_state != 0x00U && state.motor_state != 0x30U)) {
+      if (!config_.commissioning && state.error_state == 0 && !motor_is_enabled(state) &&
+        std::find(disabled.begin(), disabled.end(), actuator.motor_id) != disabled.end()) {
+        continue;
+      }
+      if (state.error_state != 0 || !motor_is_enabled(state)) {
         return fail(motor + "motor state " + std::to_string(state.motor_state) +
           ", error " + std::to_string(state.error_state));
       }
+      hold_mask |= 1U << i;
       commands.push_back({actuator.motor_id, state.protocol_angle_deg,
         std::max(1.0, std::floor(std::abs(output_velocity_to_protocol_dps(0.017453292519943295, actuator))))});
     }
-    if (stop_hold_active_.load() && !std::atomic_load(&stop_hold_failure_)) {
+    if (hold_mask == held_motor_mask_.load() && !std::atomic_load(&stop_hold_failure_)) {
+      ++stop_hold_epoch_;
       return {true, false, "stop position already held"};  // 重复停止沿用已确认目标，保持固定参考。
     }
     // 用 A4 直接接替轨迹目标，使位置闭环保持连续；应答和新鲜静止反馈共同确认保持结果。
     if (!driver_->hold_positions(commands, generation, detail)) {return fail(detail);}
+    if (!disabled.empty() && !still_disabled(driver_->snapshot())) {
+      return fail("motor power state changed during hold");
+    }
     normal_motion_sent_ = true;
     std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
     std::atomic_store(&rejected_motion_, std::shared_ptr<const RejectedMotion>{});
-    stop_hold_active_.store(true);
+    held_motor_mask_.store(hold_mask);
     ++stop_hold_epoch_;
-    return {true, false, "motion stopped; captured encoder positions held"};
+    return {true, false, disabled.empty() ? "motion stopped; captured encoder positions held" :
+      "enabled motors held at their measured positions; disabled motors remain off"};
   } catch (const std::exception & error) {
     return fail(error.what());
   }
@@ -690,7 +726,7 @@ MotionArmResult RealBackend::set_motion_armed(
   }
   output_speed_limit_rad_s_ = speed_limit;
   motion_generation_.store(generation);
-  stop_hold_active_.store(false);
+  held_motor_mask_.store(0);
   {
     std::lock_guard<std::mutex> feedback_lock(feedback_mutex_);
     recovery_start_ = last_joint_positions_rad_;

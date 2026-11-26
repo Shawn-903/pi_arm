@@ -470,6 +470,22 @@ def main():
                 _, line = command(p, 'stop_hold', ok=False)
                 assert 'CAN 3: missing 0x81 stop ACK' in line, line
 
+            print('CASE: stop with one disabled motor preserves the other five holds')
+            emulator.reset()
+            with emulator.lock:
+                emulator.motors[6].enabled = False
+            with backend(executable, calibration) as p:
+                command(p, 'hold_race')
+                command(p, 'stop_hold')
+                values, _ = command(p, 'read')
+                assert values['stop_failed'] == '0' and values['control'] == '0'
+                assert [i for i, _ in emulator.frames_for(0xa4)] == list(range(1, 6))
+                assert {i for i, _ in emulator.frames_for(0x81)} == {6}
+                assert not emulator.frames_for(0x88)
+                emulator.drop_stop_ack = {6}
+                _, line = command(p, 'stop_hold', ok=False)
+                assert 'CAN 6: missing 0x81 stop ACK' in line, line
+
             print('CASE: moving soft stop fences concurrent writes and holds measured position')
             emulator.reset(dynamic=True)
             with backend(executable, calibration) as p:
@@ -633,7 +649,7 @@ def main():
                 old_pack_output = [0, 100.7*j2_gain, (51.75*-85.6-28.5*100.7)/16.25,
                                    28.5/16.25*100.7, 28.5/16.25*100.7,
                                    .5*(20.25/12.25+28.5/17.25)*100.7]
-                for axis in (2, 3, 4):
+                for axis in (2, 3, 4, 6):
                     actual = struct.unpack('<i', sent[axis][4:])[0]/100
                     entry = mapping[axis-1]
                     expected = protocol_pack[axis-1]-signs[axis-1]*old_pack_output[axis-1]*entry['motor_direction']*entry['protocol_angle_ratio']

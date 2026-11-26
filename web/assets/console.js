@@ -127,29 +127,37 @@
       fresh &&
         (state.any_error ||
           !state.kinematics_valid ||
-          state.motion_stop_failed),
+          state.motion_stop_failed || state.execution?.stop_unconfirmed),
     );
     const notice = document.getElementById("operatorNotice");
     notice.className =
       "notice " +
       (fault ? "error" : problem ? "warn" : permitted ? "ready" : "");
-    let hint = !connected
-      ? "连接机械臂后查看状态；使能并就绪后可发送运动。"
-      : !fresh
-        ? "状态未更新，已禁止新运动。请检查连接和后端服务。"
-        : state.read_only
-          ? "只读排查模式：可以查看反馈和导出诊断，不能控制运动。"
-          : state.commissioning
-            ? "方向测试模式：请在开发者视图中打开方向测试。"
-            : state.motion_stop_failed
-              ? "停止尚未确认，请检查设备并重试停止。"
-              : problem
-                ? `${state.kinematics_error.code === "JOINT_COMMAND_LIMIT_WARNING" ? "反馈在容差范围内，运动目标仍须满足标准限位。" : "运动学反馈异常，请查看诊断。"} ${state.kinematics_error.code}`
-                : permitted
-                  ? "机械臂已就绪。核对目标、速度与工作空间后执行运动。"
-                  : state.task?.status === 1
-                    ? "任务执行中。新的运动请求已锁定，可随时请求停止。"
-                    : "当前不可发送新运动，请检查使能、标定和控制许可。";
+    let hint;
+    if (!connected) {
+      hint = "连接机械臂后查看状态；使能并就绪后可发送运动。";
+    } else if (!fresh) {
+      hint = "状态未更新，已禁止新运动。请检查连接和后端服务。";
+    } else if (state.read_only) {
+      hint = "只读排查模式：可以查看反馈和导出诊断，不能控制运动。";
+    } else if (state.commissioning) {
+      hint = "方向测试模式：请在开发者视图中打开方向测试。";
+    } else if (state.motion_stop_pending || state.execution?.status === "STOPPING") {
+      hint = "正在核验停止，请等待电机反馈。";
+    } else if (state.motion_stop_failed || state.execution?.stop_unconfirmed || (!state.kinematics_valid && problem)) {
+      hint = stopRecoveryHint(state);
+    } else if (state.robot_state === "DISABLED" && state.kinematics_valid &&
+      state.motor_fresh?.length === 6 && state.motor_fresh.every(Boolean) && state.motor_enabled?.includes(false)) {
+      hint = "核对实物姿态后点“使能”，显示“就绪”时可发送新的运动。";
+    } else if (problem) {
+      hint = `${state.kinematics_error.code === "JOINT_COMMAND_LIMIT_WARNING" ? "反馈在容差范围内，运动目标仍须满足标准限位。" : "运动学反馈异常，请查看诊断。"} ${state.kinematics_error.code}`;
+    } else if (permitted) {
+      hint = "机械臂已就绪。核对目标、速度与工作空间后执行运动。";
+    } else if (state.task?.status === 1) {
+      hint = "任务执行中。新的运动请求已锁定，可随时请求停止。";
+    } else {
+      hint = "当前不可发送新运动，请检查使能、标定和控制许可。";
+    }
     text("operatorHint", hint);
     text(
       "consoleCalibration",

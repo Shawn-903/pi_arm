@@ -1,4 +1,22 @@
 // Diagnostic rendering and export share the control page's state and formatters.
+function stopRecoveryHint(state) {
+  const missing = state.motor_ids?.filter((_, i) => state.motor_fresh?.[i] !== true);
+  if (missing?.length) return `等待 CAN ${missing.join("、")} 恢复反馈，再点“停止运动”。`;
+  const { code, axis } = state.kinematics_error || {};
+  if (!state.kinematics_valid && state.motor_fresh?.length === 6 && state.motor_fresh.every(Boolean)) {
+    const reason = {
+      OUTPUT_POSITION_LIMIT: `CAN ${axis} 输出轴反馈超限`,
+      JOINT_POSITION_LIMIT: `J${axis} 关节反馈超限`,
+      REBOOT_REFERENCE_UNVERIFIED: "上电后的位置参考待核对",
+      CALIBRATION_INVALID: "软件零点无效",
+      ASIN_DOMAIN: "绳索反馈超出关节换算范围",
+    }[code];
+    if (reason) return `${reason}。请核对实物姿态和位置参考。参考已变时，将整臂按打包标记支撑好，重新采集软件零点。`;
+    return "请查看运动学诊断，恢复有效的关节反馈后再确认停止。";
+  }
+  return "六轴反馈恢复并稳定后，点“停止运动”确认当前状态。";
+}
+
 function updateDiagnostics(state, fresh) {
   const summary = document.getElementById("diagnosticSummary");
   if (!state) {
@@ -15,7 +33,7 @@ function updateDiagnostics(state, fresh) {
       if (state.motion_stop_pending)
         reasons.push("正在等待电机停止确认，暂不允许新运动");
       if (state.motion_stop_failed)
-        reasons.push("停止未确认：运动已锁定，请重试停止并检查 CAN 反馈");
+        reasons.push(stopRecoveryHint(state));
       if (!state.hardware_connected) reasons.push("硬件连接异常");
       if (!state.calibrated)
         reasons.push("标定无效：仍可查看原始电机反馈，模型角可能不可用");

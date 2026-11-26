@@ -610,7 +610,7 @@
         if (run.message) detail.push(run.message);
       }
       if (run?.status === 'STOPPING') detail.push('正在确认停止');
-      else if (run?.stop_unconfirmed) detail.push('点击“停止运动”重新确认');
+      else if (run?.stop_unconfirmed) detail.push('停止待确认');
       $('executionDetail').textContent = detail.join(' · ');
       $('executionPause').disabled = !active || !['RUNNING', 'PAUSING'].includes(run.status);
       $('executionResume').disabled = !active || run.status !== 'PAUSED';

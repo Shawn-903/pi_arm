@@ -191,7 +191,7 @@ ManagementResult RealBackend::start_axis_test(
   axis_test_timeout_sec_ = encoded_duration + 2.0;
   axis_test_active_ = true;
   axis_test_generation_ = generation;
-  stop_hold_active_.store(false);
+  held_motor_mask_.store(0);
   ++axis_test_id_;
   axis_test_status_ = "running: " + space + " axis=" + std::to_string(axis_id) +
     " delta_deg=" + std::to_string(delta_deg);
@@ -211,7 +211,7 @@ bool RealBackend::heartbeat_axis_test(const std::uint64_t test_id)
 
 ManagementResult RealBackend::stop_axis_test(const std::string & reason, const bool hold_position)
 {
-  if (!axis_test_active_ && !axis_test_stop_failed_ && !stop_hold_active_.load()) {
+  if (!axis_test_active_ && !axis_test_stop_failed_ && held_motor_mask_.load() == 0) {
     return {true, 0, "no active axis test"};
   }
   std::vector<std::uint8_t> ids;
@@ -223,7 +223,7 @@ ManagementResult RealBackend::stop_axis_test(const std::string & reason, const b
     axis_test_status_ = reason + " (" + result.message + ")";
     return {result.success, result.success ? 0 : 2002, axis_test_status_};
   }
-  stop_hold_active_.store(false);
+  held_motor_mask_.store(0);
   const bool stopped = driver_ && driver_->stop_motors(ids);
   axis_test_active_ = false;
   axis_test_stop_failed_ = !stopped;
