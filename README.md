@@ -55,6 +55,8 @@ source install/setup.bash
 bash scripts/start_web.sh hardware_type:=real allow_real_control:=true
 ```
 
+实机控制、只读监测和软件标零优先读取本机接口对应的绳索配置，例如 `~/.local/share/pi_arm/kinematics/can0.yaml`。缺省时使用包内名义模型。启动参数 `cable_kinematics_file` 可以指定要对比的模型。模型在服务启动时加载。
+
 标零时，停止占用 CAN 的服务，将实物放到打包姿态并保持静止，执行 `bash scripts/zero_reference.sh --confirm-reference`。实机启动自动读取 `~/.local/share/pi_arm/software-zero-can0.yaml`。文件丢失时可在同一姿态重新采集。其他已知姿态见[标零步骤](src/pi_arm_tasks/pi_arm_tasks/zero_reference/README.md)。
 
 DirectMove、输出轴和预设姿态使用关节插值，执行前确认沿途空间。笛卡尔 LIN 规划末端直线路径，并按已建模场景检查碰撞。

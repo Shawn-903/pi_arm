@@ -23,7 +23,7 @@ import yaml
 
 from .cli import add_reference_arguments
 from .client import ZeroReferenceClient, zero_request
-from .files import resolve_reference_files
+from .files import resolve_cable_model, resolve_reference_files
 
 
 def _wait(node, condition, children, stopped, timeout, description, *, interruptible=True):
@@ -86,7 +86,7 @@ def main():
         description = Path(get_package_share_directory("pi_arm_description"))
         calibration, zero = resolve_reference_files(
             args.can_interface, args.calibration_file, args.software_zero_file, capture=True)
-        cable = (args.cable_kinematics_file or description / "config/cable_kinematics.yaml").expanduser().resolve()
+        cable = resolve_cable_model(args.can_interface, args.cable_kinematics_file)
         if not cable.is_file():
             raise FileNotFoundError(cable)
         if calibration != zero and not calibration.is_file():

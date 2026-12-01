@@ -17,6 +17,16 @@ def _document(path):
     return value if isinstance(value, dict) else {}
 
 
+def resolve_cable_model(can_interface, path=None, *, mock=False):
+    if path:
+        return Path(path).expanduser().absolute()
+    if not mock:
+        selected = Path.home() / ".local/share/pi_arm/kinematics" / f"{can_interface}.yaml"
+        if os.path.lexists(selected):
+            return selected
+    return Path(get_package_share_directory("pi_arm_description")) / "config/cable_kinematics.yaml"
+
+
 def resolve_reference_files(can_interface, calibration_file=None, software_zero_file=None,
                             *, capture=False, mock=False):
     config = Path(get_package_share_directory("pi_arm_hardware")) / "config"
@@ -48,10 +58,12 @@ def resolve_reference_files(can_interface, calibration_file=None, software_zero_
 
 def configure_launch_references(context, *, monitor=False):
     args = context.launch_configurations
+    mock = not monitor and args["hardware_type"] == "mock"
+    args["cable_kinematics_file"] = str(resolve_cable_model(
+        args["can_interface"], args["cable_kinematics_file"], mock=mock))
     base, zero = resolve_reference_files(
         args["can_interface"], args["calibration_file"], args["software_zero_file"],
-        capture=monitor and args["commissioning"] == "true",
-        mock=not monitor and args["hardware_type"] == "mock")
+        capture=monitor and args["commissioning"] == "true", mock=mock)
     args["calibration_file"] = str(base)
     args["software_zero_file"] = str(zero) if zero is not None else ""
     args["reference_xacro_args"] = shlex.join([

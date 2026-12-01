@@ -39,3 +39,16 @@ def test_legacy_custom_paths_and_corrupt_file(paths):
     custom.write_text("calibration: {}\nsoftware_zero: {schema_version: 2}\n")
     assert files.resolve_reference_files("vcan0", custom) == (custom, custom)
     assert files.resolve_reference_files("vcan0", software_zero_file=custom) == (custom, custom)
+
+
+def test_cable_model_selection(paths):
+    config, zero = paths
+    nominal = config / "cable_kinematics.yaml"
+    assert files.resolve_cable_model("vcan0") == nominal
+    selected = zero.parent / "kinematics/vcan0.yaml"
+    selected.parent.mkdir()
+    selected.touch()
+    assert files.resolve_cable_model("vcan0") == selected
+    assert files.resolve_cable_model("vcan1") == nominal
+    assert files.resolve_cable_model("vcan0", mock=True) == nominal
+    assert files.resolve_cable_model("vcan0", nominal) == nominal

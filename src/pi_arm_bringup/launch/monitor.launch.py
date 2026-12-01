@@ -36,16 +36,7 @@ def generate_launch_description():
             DeclareLaunchArgument("can_interface", default_value="can0"),
             DeclareLaunchArgument("software_zero_file", default_value=""),
             DeclareLaunchArgument("commissioning", default_value="false", choices=["true", "false"]),
-            DeclareLaunchArgument(
-                "cable_kinematics_file",
-                default_value=PathJoinSubstitution(
-                    [
-                        FindPackageShare("pi_arm_description"),
-                        "config",
-                        "cable_kinematics.yaml",
-                    ]
-                ),
-            ),
+            DeclareLaunchArgument("cable_kinematics_file", default_value=""),
             DeclareLaunchArgument("calibration_file", default_value=""),
             OpaqueFunction(function=configure_launch_references, kwargs={"monitor": True}),
             Node(

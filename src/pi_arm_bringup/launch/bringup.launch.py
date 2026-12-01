@@ -122,14 +122,8 @@ def generate_launch_description():
             DeclareLaunchArgument("bitrate", default_value="1000000"),
             DeclareLaunchArgument(
                 "cable_kinematics_file",
-                default_value=PathJoinSubstitution(
-                    [
-                        FindPackageShare("pi_arm_description"),
-                        "config",
-                        "cable_kinematics.yaml",
-                    ]
-                ),
-                description="Installed six-axis cable kinematics YAML",
+                default_value="",
+                description="Optional cable model override for this launch",
             ),
             DeclareLaunchArgument("calibration_file", default_value=""),
             OpaqueFunction(function=configure_launch_references),
