@@ -71,7 +71,16 @@ J62 =  K;         J66 =  1
 
 ## 限位与轨迹时间
 
-生产配置的 `output_limits.joint_limits_from` 指向含关节限位的 URDF。加载器将关节范围代入绳索方程，包含腕部交换、J2 补偿和 J6 两条支路，向外取整到 0.001 rad。若配置了实测的 `motor_XX` 输出轴限位，加载器取二者交集。运行 `pi_arm_output_limits <绳索配置路径>` 可查看六个最终范围。
+每次加载绳索配置，程序按当前几何参数和 `output_limits.joint_limits_from` 指定的 URDF 重算六个输出轴的理论行程。计算覆盖六个关节上下限的 64 种组合、腕部通道交换、J2 耦合和 J6 两条支路，结果向外取整到 0.001 rad。
+
+`motor_01` 到 `motor_06` 可以逐轴指定保护行程。指令限位取理论行程与该轴保护行程的交集。已有配置中的上下限是模型减速器输出角，单位为 rad。填写 `output_limits.relative_to_joints_deg` 时，六个关节角按 J1 到 J6 排列，所列各轴的保护上下限表示相对该参考姿态的有符号输出轴行程。更新绳索参数后，加载器用新模型计算参考姿态对应的输出角。
+
+以下两条命令均按 CAN1 到 CAN6 输出六行，每行是下限和上限，单位为 rad。
+
+```bash
+pi_arm_output_limits --theoretical "$model"  # 当前模型的理论行程
+pi_arm_output_limits "$model"                # 控制器采用的指令限位
+```
 
 `check_output_position_limits` 检查目标输出轴角；`check_output_feedback_limits` 将关节容差经耦合传播到反馈输出包络。调用方在反解后继续检查各关节限位。
 

@@ -88,6 +88,8 @@ TEST(ConfigLoader, LoadsStrictValidConfiguration)
   const auto path = write_config(valid_config(), "pi_arm_valid_cable_kinematics.yaml");
   const auto parameters =
     pi_arm_transmission::load_cable_kinematics_config(path.string());
+  EXPECT_FALSE(pi_arm_transmission::load_cable_kinematics_with_limits(path.string())
+    .theoretical_output_limits.has_value());
   EXPECT_DOUBLE_EQ(parameters.axis3.joint3_radius_mm, 28.5);
   EXPECT_DOUBLE_EQ(parameters.axis3.joint4_radius_mm, 23.25);
   EXPECT_DOUBLE_EQ(parameters.axis4.joint_radius_mm, 33.94);

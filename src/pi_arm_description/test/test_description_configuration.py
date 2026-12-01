@@ -201,6 +201,40 @@ class DescriptionConfigurationTest(unittest.TestCase):
                     self.assertIn(defect, result.stderr)
                     self.assertIn("joint_02", result.stderr)
 
+    def test_coupled_wrist_theory_and_travel_from_packing(self):
+        model = yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))
+        cable = model["cable_kinematics"]
+        limits = cable["output_limits"]
+        limits["joint_limits_from"] = str(XACRO_PATH)
+        axis = cable["axes"]["joint_05"]  # CAN4 drives J5 with swap_wrist_channels enabled.
+        axis.update(joint_radius_mm=68.15359575668799, joint2_guide_radius_mm=29.351320380800555)
+        limits["motor_04"] = {"lower_position_rad": -4.984076012552258,
+                              "upper_position_rad": 4.799923987447743}
+        q2_pack = math.radians(100.7)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cable.yaml"
+
+            def can4(*options):
+                path.write_text(yaml.safe_dump(model), encoding="utf-8")
+                rows = subprocess.check_output(["pi_arm_output_limits", *options, str(path)], text=True)
+                return list(map(float, rows.splitlines()[3].split()))
+
+            original = can4()
+            self.assertEqual(original, [-4.984076012552258, 4.799923987447743])
+            self.assertEqual(can4("--theoretical"), [-6.807, 6.807])
+            limits["relative_to_joints_deg"] = [0, 100.7, -85.6, 0, 0, 0]
+            packing = -q2_pack * axis["joint2_guide_radius_mm"] / axis["motor_radius_mm"]
+            for key in limits["motor_04"]:
+                limits["motor_04"][key] -= packing
+            for actual, expected in zip(can4(), original):
+                self.assertAlmostEqual(actual, expected)
+
+            axis["joint2_guide_radius_mm"] += 1
+            shift = -q2_pack / axis["motor_radius_mm"]
+            self.assertEqual(can4("--theoretical"), [-6.915, 6.915])
+            for actual, expected in zip(can4(), original):
+                self.assertAlmostEqual(actual, expected + shift)
+
     def test_output_limits_enclose_joint_limit_image(self) -> None:
         cable = yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))[
             "cable_kinematics"

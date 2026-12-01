@@ -151,6 +151,21 @@ OutputPositionLimits parse_output_limit(const YAML::Node & node, const std::stri
 
 using Limits = std::array<OutputPositionLimits, 6>;
 
+Vector6 reference_output(const YAML::Node & degrees, const CableKinematics & model)
+{
+  Vector6 joints{}, output{};
+  if (!degrees.IsSequence() || degrees.size() != joints.size()) {
+    throw std::invalid_argument("relative_to_joints_deg must contain six joint angles");
+  }
+  for (std::size_t i = 0; i < joints.size(); ++i) {
+    joints[i] = degrees[i].as<double>() * (std::acos(-1.0) / 180.0);
+  }
+  if (!model.joint_to_output_position(joints, output)) {
+    throw std::invalid_argument("invalid output at relative_to_joints_deg");
+  }
+  return output;
+}
+
 double joint_bound(const tinyxml2::XMLElement & limit, const char * key, const std::string & joint)
 {
   const auto * raw = limit.Attribute(key);
@@ -237,7 +252,7 @@ Limits derive_output_limits(const CableKinematics & model, const Limits & joints
 
 }  // namespace
 
-CableKinematicsParameters load_cable_kinematics_config(const std::string & path)
+LoadedCableKinematics load_cable_kinematics_with_limits(const std::string & path)
 {
   if (path.empty()) {
     throw std::invalid_argument("cable kinematics configuration path is empty");
@@ -304,8 +319,8 @@ CableKinematicsParameters load_cable_kinematics_config(const std::string & path)
   const auto output_limits = require_map(root, "output_limits");
   reject_unknown_keys(
     output_limits,
-    {"coordinate", "unit", "joint_limits_from", "motor_01", "motor_02", "motor_03", "motor_04", "motor_05",
-      "motor_06"},
+    {"coordinate", "unit", "joint_limits_from", "relative_to_joints_deg",
+      "motor_01", "motor_02", "motor_03", "motor_04", "motor_05", "motor_06"},
     "output_limits");
   if (require_value<std::string>(output_limits, "coordinate") != "reducer_output_shaft") {
     throw std::invalid_argument(
@@ -339,30 +354,47 @@ CableKinematicsParameters load_cable_kinematics_config(const std::string & path)
       validation, "output_limit_tolerance_rad", parameters.output_limit_tolerance_rad);
   }
 
-  if (output_limits["joint_limits_from"]) {
-    const auto urdf = std::filesystem::path(path).parent_path() /
-      require_value<std::string>(output_limits, "joint_limits_from");
+  std::optional<Limits> theoretical;
+  Vector6 reference{};
+  const auto reference_joints = output_limits["relative_to_joints_deg"];
+  if (output_limits["joint_limits_from"] || reference_joints) {
     // The forward equations can be evaluated without any output clipping.
     parameters.output_limits.fill({-std::numeric_limits<double>::max(),
       std::numeric_limits<double>::max()});
-    parameters.output_limits = derive_output_limits(CableKinematics(parameters), read_joint_bounds(urdf));
+    const CableKinematics geometry(parameters);
+    if (output_limits["joint_limits_from"]) {
+      const auto urdf = std::filesystem::path(path).parent_path() /
+        require_value<std::string>(output_limits, "joint_limits_from");
+      theoretical = derive_output_limits(geometry, read_joint_bounds(urdf));
+      parameters.output_limits = *theoretical;
+    }
+    if (reference_joints) {
+      reference = reference_output(reference_joints, geometry);
+    }
   }
   for (std::size_t i = 0; i < parameters.output_limits.size(); ++i) {
     const std::string name = "motor_0" + std::to_string(i + 1);
-    if (!output_limits["joint_limits_from"] || output_limits[name]) {
-      const auto cap = parse_output_limit(require_map(output_limits, name.c_str()), name);
+    if (!theoretical || output_limits[name]) {
+      auto cap = parse_output_limit(require_map(output_limits, name.c_str()), name);
+      cap.lower_position_rad += reference[i];
+      cap.upper_position_rad += reference[i];
       if (!std::isfinite(cap.lower_position_rad) || !std::isfinite(cap.upper_position_rad)) {
         throw std::invalid_argument("non-finite output limit for " + name);
       }
       auto & limit = parameters.output_limits[i];
-      limit = output_limits["joint_limits_from"] ? OutputPositionLimits{
+      limit = theoretical ? OutputPositionLimits{
         std::max(limit.lower_position_rad, cap.lower_position_rad),
         std::min(limit.upper_position_rad, cap.upper_position_rad)} : cap;
     }
   }
 
   const CableKinematics validated(parameters);
-  return validated.parameters();
+  return {validated.parameters(), theoretical};
+}
+
+CableKinematicsParameters load_cable_kinematics_config(const std::string & path)
+{
+  return load_cable_kinematics_with_limits(path).parameters;
 }
 
 }  // namespace pi_arm_transmission
