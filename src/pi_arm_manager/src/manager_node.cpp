@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <sstream>
 #include <string>
@@ -113,9 +114,13 @@ public:
       "still_velocity_rad_s", 0.00017453292519943296);
     goal_position_tolerance_ = declare_parameter("goal_position_tolerance_deg", 0.2) * M_PI / 180.0;
     arrival_stable_time_ = declare_parameter("arrival_stable_time_sec", 0.5);
+    arrival_span_ = declare_parameter("arrival_max_span_deg", 0.03) * M_PI / 180.0;
+    arrival_drift_ = declare_parameter("arrival_max_drift_deg_s", 0.02) * M_PI / 180.0;
     arrival_timeout_ = declare_parameter("arrival_timeout_sec", 10.0);
     if (!std::isfinite(goal_position_tolerance_) || goal_position_tolerance_ <= 0.0 ||
       !std::isfinite(arrival_stable_time_) || arrival_stable_time_ <= 0.0 ||
+      !std::isfinite(arrival_span_) || arrival_span_ <= 0.0 ||
+      !std::isfinite(arrival_drift_) || arrival_drift_ <= 0.0 ||
       !std::isfinite(arrival_timeout_) || arrival_timeout_ <= arrival_stable_time_) {
       throw std::runtime_error("invalid arrival verification parameters");
     }
@@ -874,6 +879,12 @@ private:
 
   void hardware_callback(const pi_arm_interfaces::msg::HardwareState::SharedPtr message)
   {
+    const auto received = now();
+    const rclcpp::Time stamp(
+      message->stamp.sec >= 0 && message->stamp.nanosec < 1000000000U ?
+      message->stamp : builtin_interfaces::msg::Time{}, get_clock()->get_clock_type());
+    const double age = (received - stamp).seconds();
+    if (age < 0.0 || age > hardware_timeout_) {invalidate_feedback(*message);}
     const bool complete_motion_state =
       !message->joint_names.empty() &&
       message->velocities.size() == message->joint_names.size() &&
@@ -898,8 +909,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       hardware_ = *message;
-      last_hardware_time_ = now();
-      ++hardware_sequence_;
+      last_hardware_time_ = std::min(received, stamp);
       if (task_claimed_.load() && task_.joint_names == hardware_.joint_names &&
         task_.target_positions.size() == hardware_.positions.size()) {
         task_.position_errors.clear();
@@ -907,6 +917,7 @@ private:
           task_.position_errors.push_back(task_.target_positions[i] - hardware_.positions[i]);
         }
       }
+      if (arrival_window_) {observe_arrival_locked();}
       const auto state = aggregate_state(hardware_, task_);
       if (task_claimed_.load()) {
         hardware_stop_reason = motion_stop_reason_for_robot_state(state);
@@ -947,6 +958,17 @@ private:
     return state;
   }
 
+  static void invalidate_feedback(pi_arm_interfaces::msg::HardwareState & hardware)
+  {
+    hardware.connected = false;
+    hardware.kinematics_valid = false;
+    hardware.control_permitted = false;
+    hardware.motor_test_permitted = false;
+    hardware.joint_test_permitted = false;
+    std::fill(hardware.fresh.begin(), hardware.fresh.end(), false);
+    std::fill(hardware.motor_fresh.begin(), hardware.motor_fresh.end(), false);
+  }
+
   void publish_state()
   {
     pi_arm_interfaces::msg::RobotState message;
@@ -959,16 +981,7 @@ private:
     }
     message.stamp = now();
     message.controller_instance_id = controller_instance_id_;
-    if (stale) {
-      auto & hardware = message.hardware;
-      hardware.connected = false;
-      hardware.kinematics_valid = false;
-      hardware.control_permitted = false;
-      hardware.motor_test_permitted = false;
-      hardware.joint_test_permitted = false;
-      std::fill(hardware.fresh.begin(), hardware.fresh.end(), false);
-      std::fill(hardware.motor_fresh.begin(), hardware.motor_fresh.end(), false);
-    }
+    if (stale) {invalidate_feedback(message.hardware);}
     message.state = aggregate_state(message.hardware, message.task);
     if (message.state == pi_arm_interfaces::msg::RobotState::READY &&
       task_claimed_.load() && still_frames_.load() < 3)
@@ -1123,36 +1136,60 @@ private:
     return false;
   }
 
-  bool wait_arrival(const std::string & stage)
+  // 在硬件回调内逐帧检查，保留两次任务线程唤醒之间发生的越界或断更。
+  void observe_arrival_locked()
   {
-    ArrivalWindow window(arrival_stable_time_);
-    const auto start = std::chrono::steady_clock::now();
+    const auto & hw = hardware_;
+    const auto all_fresh = [](const auto & values) {
+        return values.size() == ArrivalWindow::axes &&
+               std::all_of(values.begin(), values.end(), [](bool v) {return v;});
+      };
+    if (!hw.connected || !hw.kinematics_valid || !hw.control_permitted ||
+      hw.motion_stop_failed || hw.motion_stop_pending ||
+      hw.joint_names != task_.joint_names || hw.positions.size() != ArrivalWindow::axes ||
+      !all_fresh(hw.fresh) || !all_fresh(hw.motor_fresh) ||
+      hw.motor_ages_sec.size() != ArrivalWindow::axes ||
+      !std::all_of(hw.motor_ages_sec.begin(), hw.motor_ages_sec.end(),
+        [](double age) {return std::isfinite(age) && age >= 0.0;}))
     {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      task_.arrival_state = stage;
+      arrival_window_->reset();
+      return;
     }
+    const auto stamp = rclcpp::Time(hw.stamp, get_clock()->get_clock_type());
+    const double transit = (now() - stamp).seconds();
+    const double oldest = *std::max_element(hw.motor_ages_sec.begin(), hw.motor_ages_sec.end());
+    if (transit < 0.0 || transit + oldest > std::min(hardware_timeout_, ArrivalWindow::max_gap_sec)) {
+      arrival_window_->reset();
+      return;
+    }
+    arrival_window_->update(stamp.seconds(), oldest, task_.position_errors, hw.velocities);
+  }
+
+  bool wait_arrival(std::string & blocker)
+  {
+    const auto start = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(state_mutex_);
+    task_.arrival_state = "settling";
+    arrival_window_.emplace(arrival_stable_time_, goal_position_tolerance_, arrival_span_, arrival_drift_);
     while (rclcpp::ok() && !stop_requested_.load()) {
       const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
       if (elapsed >= arrival_timeout_) {break;}
-      ArrivalCheck check;
-      std::uint64_t sequence;
-      {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        const bool fresh = (now() - last_hardware_time_).seconds() <= hardware_timeout_ &&
-          hardware_.connected && hardware_.kinematics_valid &&
-          hardware_.fresh.size() == task_.joint_names.size() &&
-          std::all_of(hardware_.fresh.begin(), hardware_.fresh.end(), [](bool v) {return v;}) &&
-          hardware_.motor_fresh.size() == task_.joint_names.size() &&
-          std::all_of(hardware_.motor_fresh.begin(), hardware_.motor_fresh.end(), [](bool v) {return v;});
-        check = check_arrival(task_.joint_names, task_.target_positions, hardware_.joint_names,
-          hardware_.positions, hardware_.velocities, fresh, goal_position_tolerance_, still_velocity_);
-        sequence = hardware_sequence_;
-        task_.position_errors = check.errors;
+      if ((now() - last_hardware_time_).seconds() > std::min(hardware_timeout_, ArrivalWindow::max_gap_sec)) {
+        arrival_window_->reset();
       }
-      if (window.update(check.valid && check.reached, elapsed, sequence)) {return true;}
+      if (elapsed >= arrival_stable_time_ && arrival_window_->reached()) {
+        observe_arrival_locked();
+        if (arrival_window_->reached()) {
+          arrival_window_.reset();
+          return true;
+        }
+      }
+      lock.unlock();
       std::this_thread::sleep_for(20ms);
+      lock.lock();
     }
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    blocker = arrival_window_->blocker();
+    arrival_window_.reset();
     task_.arrival_state = "not_reached";
     return false;
   }
@@ -1817,13 +1854,13 @@ private:
       task_.target_positions = goal.trajectory.points.back().positions;
       task_.arrival_state = "tracking";
     }
-    // 将 manager 配置的位置、速度容差显式传给 JTC。
+    // JTC 核验终点位置，manager 用连续硬件样本核验停稳。
     goal.goal_tolerance.clear();
     for (const auto & name : goal.trajectory.joint_names) {
       control_msgs::msg::JointTolerance tolerance;
       tolerance.name = name;
       tolerance.position = goal_position_tolerance_;
-      tolerance.velocity = still_velocity_;
+      tolerance.velocity = -1.0;  // JointTolerance 中 -1 清除该目标的单帧速度容差。
       goal.goal_tolerance.push_back(tolerance);
     }
     goal.goal_time_tolerance = rclcpp::Duration::from_seconds(arrival_timeout_);
@@ -1908,6 +1945,7 @@ private:
     const auto status = wait_future_logged(
       result_future, result_timeout, command + "/get_result");
     bool backend_ok = false;
+    bool arrival_timed_out = false;
     std::string detail = command;
     if (status == std::future_status::ready) {
       const auto wrapped = result_future.get();
@@ -1917,6 +1955,7 @@ private:
         wrapped.result->error_code == Follow::Result::SUCCESSFUL;
       detail = wrapped.result ? wrapped.result->error_string : "trajectory returned no result";
       if (wrapped.result && wrapped.result->error_code == Follow::Result::GOAL_TOLERANCE_VIOLATED) {
+        arrival_timed_out = true;
         {
           std::lock_guard<std::mutex> lock(state_mutex_);
           task_.arrival_state = "not_reached";
@@ -1938,17 +1977,24 @@ private:
       std::lock_guard<std::mutex> lock(follow_mutex_);
       active_follow_goal_.reset();
     }
-    // 控制器成功后保持最终目标，等待新鲜反馈的位置和速度持续满足到位条件。
-    if (backend_ok && !stop_requested_.load() && !wait_arrival("settling")) {
+    std::string blocker;
+    if (backend_ok && !stop_requested_.load() && !wait_arrival(blocker)) {
       backend_ok = false;
-      detail = arrival_error("before stop");
+      arrival_timed_out = true;
+      detail = arrival_error("settling") + "; " + blocker;
     }
-    // 到位保留最终 A4 目标，用户取消保持当前编码器位置；故障/超时释放位置闭环。
-    if (!backend_ok || stop_requested_.load() || handle->is_canceling()) {
+    // 到位超时仍返回失败。当前位置保持接管轨迹后，旧租约的清理不能再释放保持。
+    bool held_after_timeout = false;
+    if (arrival_timed_out && !stop_requested_.load() && !handle->is_canceling()) {
+      std::string hold_detail;
+      held_after_timeout = set_motion_armed(false, 0U, "arrival/current_position_hold", 0.0, true, &hold_detail);
+      if (!held_after_timeout) {detail += "; hold unconfirmed: " + hold_detail;}
+    }
+    if ((!backend_ok && !held_after_timeout) || stop_requested_.load() || handle->is_canceling()) {
       disarm_direct("direct_move/follow_result");
     }
-    if (!stop_confirmed) {backend_ok = false; detail = "motor stop unconfirmed";}
-    completed = complete_action<ActionT>(handle, backend_ok, command, detail);
+    if (!stop_confirmed) {backend_ok = false; detail += "; motor stop unconfirmed";}
+    completed = complete_action<ActionT>(handle, backend_ok, command, detail) || held_after_timeout;
   }
 
   template<typename GoalHandleT, typename ResultT>
@@ -2016,21 +2062,7 @@ private:
         command.c_str(), result->code, result->message.c_str());
       return abort_failed_action(handle, result);
     }
-    publish_feedback<ActionT>(handle, 0.9F, "verifying_position_hold");
-    if (!wait_arrival("verifying_hold")) {
-      RCLCPP_ERROR(
-        get_logger(),
-        "%s wait_still FAILED still_frames=%d stop=%d",
-        command.c_str(), still_frames_.load(), stop_requested_.load() ? 1 : 0);
-      if (stop_requested_.load() || handle->is_canceling()) {
-        complete_action<ActionT>(handle, true, command, "motion stopped");
-        return false;
-      }
-      result->success = false;
-      result->code = 3003;
-      result->message = arrival_error("while holding");
-      return abort_failed_action(handle, result);
-    }
+    publish_feedback<ActionT>(handle, 0.9F, "retaining_position_hold");
     std::string hold_detail;
     if (!set_motion_armed(false, active_task_id(), "trajectory/hold", 0.0, true, &hold_detail)) {
       result->success = false;
@@ -2135,8 +2167,10 @@ private:
   double still_velocity_;
   double goal_position_tolerance_;
   double arrival_stable_time_;
+  double arrival_span_;
+  double arrival_drift_;
   double arrival_timeout_;
-  std::uint64_t hardware_sequence_{0};
+  std::optional<ArrivalWindow> arrival_window_;
   std::map<std::string, JointLimits> joint_limits_;
   std::unique_ptr<pi_arm_transmission::CableKinematics> cable_;
   pi_arm_transmission::Vector6 protocol_ratios_{};

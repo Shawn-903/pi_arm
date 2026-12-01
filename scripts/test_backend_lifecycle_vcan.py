@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 
 from ament_index_python.packages import get_package_prefix
@@ -76,13 +77,51 @@ def interface_lease_available():
         return True
 
 
+def check_feedback_during_hold(probe, emulator):
+    import rclpy
+    from pi_arm_interfaces.msg import HardwareState
+    from rclpy.qos import qos_profile_sensor_data
+
+    rclpy.init()
+    node = rclpy.create_node('hold_feedback_observer')
+    samples = []
+    node.create_subscription(HardwareState, '/pi_arm/hardware_state',
+                             lambda m: samples.append((time.monotonic(), m.stamp.sec, m.stamp.nanosec)),
+                             qos_profile_sensor_data)
+    done = threading.Event()
+    def observe():
+        while not done.is_set():
+            rclpy.spin_once(node, timeout_sec=.05)
+    spin = threading.Thread(target=observe)
+    spin.start()
+    try:
+        deadline = time.monotonic() + 4
+        while not samples and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert samples, 'no hardware telemetry before hold'
+        emulator.drop_position_ack = {6}
+        start = time.monotonic()
+        command(probe, 'hold', ok=False)
+        end = time.monotonic()
+        during = [stamp for received, *stamp in list(samples) if start + .1 < received < end - .1]
+        assert len(during) >= 2, 'waiting for the hold ACK blocked hardware feedback'
+        # The lifecycle probe pauses read() while waiting for stdin and service replies.
+        assert all(stamp == during[0] for stamp in during), 'republished samples acquired a new timestamp'
+    finally:
+        emulator.drop_position_ack = set()
+        done.set()
+        spin.join()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 def check_plugin(probe, work, calibration, cable, emulator, log_dir):
     urdf = work / 'robot.urdf'
     urdf.write_text(xacro.process_file(str(ROOT / 'src/pi_arm_description/urdf/pi_arm.urdf.xacro'),
                                      mappings={'backend': 'real', 'can_interface': 'vcan0',
                                                'allow_real_control': 'true', 'calibration_file': str(calibration),
                                                'cable_kinematics_file': str(cable)}).toxml())
-    for transition in ('deactivate', 'shutdown', 'error', 'cleanup', 'shutdown_no_ack'):
+    for transition in ('deactivate', 'shutdown', 'error', 'cleanup', 'shutdown_no_ack', 'hold_feedback'):
         emulator.reset()
         log_path = log_dir / f'{transition}.log'
         with log_path.open('w') as log:
@@ -94,8 +133,11 @@ def check_plugin(probe, work, calibration, cable, emulator, log_dir):
             assert len(emulator.frames_for(0xa4)) == 6
             if transition == 'shutdown_no_ack':
                 emulator.drop_stop_ack = {6}
+            if transition == 'hold_feedback':
+                check_feedback_during_hold(process, emulator)
             started = time.monotonic()
-            values, _ = command(process, transition.replace('_no_ack', ''))
+            operation = 'shutdown' if transition == 'hold_feedback' else transition.replace('_no_ack', '')
+            values, _ = command(process, operation)
             if transition == 'deactivate':
                 assert not interface_lease_available(), 'inactive diagnostics lost the CAN connection'
                 command(process, 'arm', ok=False)

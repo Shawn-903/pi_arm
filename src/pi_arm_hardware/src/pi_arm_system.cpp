@@ -434,10 +434,12 @@ void PiArmSystem::start_auxiliary_node()
           static_cast<unsigned long long>(request->lease_id), response->message.c_str());
       }
     });
+  // 硬件服务等待 CAN 应答期间，仍可发布控制循环采集的带时间戳反馈。
+  state_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   state_timer_ = node_->create_wall_timer(
     std::chrono::duration<double>(1.0 / state_publish_rate_hz_),
-    [this]() {publish_hardware_state();});
-  executor_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>();
+    [this]() {publish_hardware_state();}, state_group_);
+  executor_ = std::make_unique<rclcpp::executors::MultiThreadedExecutor>(rclcpp::ExecutorOptions(), 2);
   executor_->add_node(node_->get_node_base_interface());
   executor_thread_ = std::thread([this]() {executor_->spin();});
 }
@@ -454,6 +456,7 @@ void PiArmSystem::stop_auxiliary_node() noexcept
   teaching_service_.reset();
   motion_arm_service_.reset();
   state_timer_.reset();
+  state_group_.reset();
   state_publisher_.reset();
   if (executor_ && node_) {
     executor_->remove_node(node_->get_node_base_interface());

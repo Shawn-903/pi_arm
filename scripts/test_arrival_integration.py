@@ -39,7 +39,9 @@ class Fixture(Node):
         self.group=ReentrantCallbackGroup()
         self.positions=[0.]*6;self.mode='offset';self.goal=None;self.result_state=None
         self.sent_at=0.;self.disarmed_at=None;self.armed=False;self.stable_from=None
-        self.arm_requests=[];self.follow_count=0;self.hold_failed=False;self.drifted=False;self.faulted=False
+        self.arm_requests=[];self.follow_count=0;self.hold_failed=False;self.faulted=False
+        self.jitter_frame=0
+        self.fixed_stamp=None
         self.events=[]
         self.rejected_lease=0
         self.controller_requested=threading.Event();self.controller_canceled=threading.Event()
@@ -79,7 +81,7 @@ class Fixture(Node):
         self.arm_requests.append((request.armed,request.hold_position,request.lease_id))
         if request.armed and self.mode=='arm_failure':
             response.success=False;response.armed=False;response.message='synthetic arm rejection'
-        elif not request.armed and request.hold_position and self.mode in ('hold_failure','retain_hold_failure'):
+        elif not request.armed and request.hold_position and self.mode in ('hold_failure','retain_hold_failure','timeout_hold_failure'):
             self.hold_failed=True
             response.success=False;response.armed=False;response.message='synthetic hold ACK loss'
         else:
@@ -98,6 +100,7 @@ class Fixture(Node):
         self.goal=handle.request
         assert len(self.goal.goal_tolerance)==6
         assert all(abs(t.position-math.radians(.2))<1e-12 for t in self.goal.goal_tolerance)
+        assert all(t.velocity == -1. for t in self.goal.goal_tolerance)
         target=list(self.goal.trajectory.points[-1].positions)
         if self.mode in ('in_motion','late_stop','hold_failure'):
             self.positions=[.01]*6
@@ -110,24 +113,28 @@ class Fixture(Node):
             else:handle.abort()
             return FollowJointTrajectory.Result(error_code=0,error_string='synthetic controller canceled')
         self.positions=target
-        if self.mode in ('offset','settle'):
+        if self.mode in ('offset','settle','timeout_hold_failure'):
             self.positions[0]+=math.radians(1)
         self.sent_at=time.monotonic()
+        if self.mode == 'controller_tolerance':
+            handle.abort()
+            return FollowJointTrajectory.Result(error_code=FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED)
         handle.succeed()  # Intentionally lie: emulate the old false-positive controller.
         return FollowJointTrajectory.Result(error_code=0,error_string='fake controller success')
 
     def publish(self):
-        # Arrival now retains the A4 loop instead of releasing it. Inject drift
-        # during the held-position verification, not after a successful lease
-        # release (the old stop/release-based fixture no longer models this).
-        if self.mode=='drift' and not self.drifted and self.result_state and \
-                self.result_state.task.arrival_state=='verifying_hold':
-            self.positions[0]+=math.radians(1);self.drifted=True
         if self.mode=='settle' and self.goal and time.monotonic()-self.sent_at>.35:
             self.positions=list(self.goal.trajectory.points[-1].positions)
-        m=HardwareState();m.stamp=self.get_clock().now().to_msg();m.connected=True
+        m=HardwareState();m.stamp=self.fixed_stamp or self.get_clock().now().to_msg();m.connected=True
         m.driver_mode='CONTROL' if self.armed else 'MONITORING';m.joint_names=NAMES
         m.positions=self.positions;m.velocities=[0.]*6
+        if self.goal and self.sent_at and self.mode == 'drift':
+            m.positions[4] += math.radians(.08 * (time.monotonic() - self.sent_at))
+        if self.goal and self.mode == 'jitter':
+            self.jitter_frame += 1
+            sign = 1 if self.jitter_frame % 2 else -1
+            m.positions[2] -= math.radians(.1 + sign * .002)
+            m.velocities[2] = math.radians(sign * .4)
         m.enabled=[True]*6;m.errors=[False]*6;m.moving=[False]*6;m.fresh=[True]*6
         m.error_codes=[0]*6;m.ages_sec=[0.]*6;m.motor_ids=list(range(1,7))
         m.motor_enabled=[True]*6;m.motor_errors=[False]*6;m.motor_moving=[False]*6
@@ -192,8 +199,12 @@ def main():
             assert not any(stale.hardware.fresh) and not any(stale.hardware.motor_fresh)
             node.feedback_timer.reset()
             assert all(wait_connected(True).hardware.motor_fresh)
+            node.fixed_stamp = node.get_clock().now().to_msg()
+            assert not wait_connected(False).hardware.control_permitted
+            node.fixed_stamp = None
+            assert all(wait_connected(True).hardware.motor_fresh)
             assert not node.arm_requests and node.follow_count == 0
-            print('PASS manager invalidates stale feedback and recovers on the next sample', flush=True)
+            print('PASS missing or republished stale feedback is invalidated; fresh samples recover', flush=True)
             if args.case == 'feedback':
                 return
             time.sleep(.2)
@@ -224,13 +235,14 @@ def main():
                     (armed,hold,lease) for armed,hold in releases],(mode,node.arm_requests)
                 print('PASS failure cleanup',mode,node.arm_requests,flush=True)
 
-            for mode in ('offset','settle','drift'):
-                node.mode=mode;node.goal=None;node.positions=[0.]*6;node.sent_at=0;node.drifted=False
+            for mode in ('offset','settle','jitter','drift','controller_tolerance','timeout_hold_failure'):
+                node.mode=mode;node.goal=None;node.positions=[0.]*6;node.sent_at=0
                 node.arm_requests.clear();node.events.clear()
                 deadline=time.monotonic()+5
                 while (node.result_state is None or node.result_state.state_name!='READY') and time.monotonic()<deadline:time.sleep(.05)
                 time.sleep(.15)
                 goal=DirectMove.Goal();goal.joint_names=NAMES;goal.positions=[0.]*6;goal.max_velocity=math.radians(1);goal.max_output_velocity=math.radians(1)
+                if mode == 'jitter':goal.positions[2] = math.radians(20.)
                 handle=await_future(node.client.send_goal_async(goal));assert handle.accepted,mode
                 if mode=='offset':
                     blocked=await_future(node.preview.call_async(preview))
@@ -239,19 +251,24 @@ def main():
                 wrapped=await_future(handle.get_result_async(),10);result=wrapped.result
                 time.sleep(.15)
                 arrival=node.result_state.task.arrival_state
-                if mode=='settle':
+                if mode in ('settle','jitter'):
                     assert result.success and arrival=='reached',(mode,result,arrival)
                     assert wrapped.status==GoalStatus.STATUS_SUCCEEDED,wrapped
-                    assert node.disarmed_at-node.sent_at>=.5, 'lease released before stable arrival'
+                    minimum = .55 if mode == 'settle' else .2
+                    assert node.disarmed_at-node.sent_at >= minimum, 'lease released before stable arrival'
                 else:
                     assert not result.success and arrival=='not_reached',(mode,result,arrival)
                     assert wrapped.status==GoalStatus.STATUS_ABORTED,wrapped
                     assert 'GOAL_NOT_REACHED' in result.message,result.message
+                    if mode == 'drift':assert 'J5 position is drifting' in result.message,result.message
+                    if mode == 'timeout_hold_failure':assert 'hold unconfirmed: synthetic hold ACK loss' in result.message,result.message
                 lease=node.arm_requests[0][2]
-                releases={'settle':[(False,True)],'offset':[(False,False),(False,False)],
-                          'drift':[(False,False)]}[mode]
-                assert lease>0 and node.arm_requests==[(True,False,lease)]+[
-                    (armed,hold,lease) for armed,hold in releases],(mode,node.arm_requests)
+                if mode in ('settle','jitter'):
+                    releases = [(False,True,lease)]
+                else:
+                    releases = [(False,True,0)]
+                    if mode == 'timeout_hold_failure':releases += [(False,False,lease)] * 2
+                assert lease>0 and node.arm_requests==[(True,False,lease)]+releases,(mode,node.arm_requests)
                 print('PASS',mode,'success=',result.success,'arrival=',arrival,flush=True)
 
             for mode in ('in_motion','action_cancel','late_stop','hold_failure','command_rejected','hardware_fault'):

@@ -8,11 +8,11 @@
 2. 互斥接收 DirectMove / MoveJ / MoveJs / MoveL；起点可使用反馈容差，目标使用标准关节限位和输出轴限位。
 3. `prepare_trajectory` 根据绳索雅可比矩阵（关节速度到输出轴速度的映射）、协议速度分辨率与关节速度上限延长轨迹时间。计算采用雅可比绝对值的保守上界；耗时最长的输出轴决定整段同步运动时间。
 4. 获取本次位置写入租约，通过 `/joint_trajectory_controller/follow_joint_trajectory` 执行；用户取消/停止先关闭硬件轨迹写入并确认当前位置保持，再取消控制器目标。
-5. JTC 成功后检查新鲜反馈、六轴目标误差及静止，满足稳定时间后以位置保持方式释放租约，再复核并返回到位结果。
+5. JTC 确认终点位置后，manager 用连续的六轴反馈核验停稳。硬件确认保持最终目标后，任务返回成功。
 
 关节目标接受模型上下限。单位换算在端点产生的 1e-9 rad 以内尾差取模型端点。DirectMove 和 MoveJ 的部分关节目标从本次反馈补齐其余关节。每段轨迹在下发前检查绳索输出轴的端点和段内极值，包括腕部正弦传动与 J2 耦合产生的极值。
 
-默认到位容差 0.2°、稳定时间 0.5 s、收敛超时 10 s，配置在 [manager.yaml](../pi_arm_bringup/config/manager.yaml)，与 [controllers.yaml](../pi_arm_bringup/config/controllers.yaml) 配合使用。普通任务 `motion_timeout_sec` 默认 120 s，网页等待和后端执行分别计时。
+默认在 0.5 s 内检查每个关节。目标误差须在 ±0.2° 内，最大角度与最小角度之差不超过 0.03°，角度随时间的拟合斜率绝对值不超过 0.02°/s。整段持续同向超过 0.02°/s 的速度反馈也会阻止到位。窗口至少包含四份六轴均已更新的反馈，陈旧或中断的反馈需要重新积累。10 s 内未通过时，任务报告原因并请求保持当前位置。阈值见 [manager.yaml](../pi_arm_bringup/config/manager.yaml)。普通任务 `motion_timeout_sec` 默认 120 s。
 
 `StopMotion` 在运动中、到点等待和空闲时都请求保持当前位置，适用于关节、输出轴、预设姿态及笛卡尔运动。取消、结果回调和任务清理共用停止策略，停止处理期间暂停接收新任务。迟到的控制器目标接受回包也会触发取消。保持失败返回 3006；硬件故障、断线或失能时，优先执行故障停止并报告原因。
 
@@ -45,6 +45,6 @@
 
 ## 验证
 
-本包 `test/` 覆盖到位、目标、状态聚合、管理门禁和停止原因。`scripts/test_arrival_integration.py` 在隔离 ROS 域 82 用合成反馈验证到位、保持复核、运动停止、动作取消、迟到响应、保持失败、硬件故障优先级和等待时重复停止；完整链路使用 mock/vcan，见 [scripts](../../scripts/README.md)。
+本包 `test/` 覆盖到位、目标、状态聚合、管理门禁和停止原因。`scripts/test_arrival_integration.py` 在隔离 ROS 域 82 用合成反馈验证静止抖动、持续漂移、到位超时后的保持、运动停止、动作取消和硬件故障。完整链路使用 mock/vcan，见 [scripts](../../scripts/README.md)。
 
 [test_manager_shutdown.py](../../scripts/test_manager_shutdown.py) 在隔离 ROS 域 98 检查运动中退出、租约申请中退出、迟到目标、规划/预览中退出、停止确认失败和空闲退出。先加载待测工作区，例如：`ROS_DOMAIN_ID=98 python3 scripts/test_manager_shutdown.py --case active --log-dir /tmp/manager-shutdown`。

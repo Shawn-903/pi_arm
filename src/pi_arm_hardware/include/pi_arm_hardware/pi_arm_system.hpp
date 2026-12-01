@@ -7,7 +7,7 @@
 #include <pi_arm_interfaces/srv/manage_motor.hpp>
 #include <pi_arm_interfaces/srv/set_motion_armed.hpp>
 #include <pi_arm_interfaces/srv/set_teaching.hpp>
-#include <rclcpp/executors/single_threaded_executor.hpp>
+#include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 
 #include <memory>
@@ -79,9 +79,10 @@ private:
   double state_publish_rate_hz_{10.0};
   std::string node_name_{"pi_arm_hardware_services"};
   std::unique_ptr<rclcpp::Node> node_;
-  std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
+  std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread executor_thread_;
   rclcpp::Publisher<pi_arm_interfaces::msg::HardwareState>::SharedPtr state_publisher_;
+  rclcpp::CallbackGroup::SharedPtr state_group_;
   rclcpp::TimerBase::SharedPtr state_timer_;
   std::vector<rclcpp::Service<ManageMotor>::SharedPtr> management_services_;
   rclcpp::Service<SetMotionArmed>::SharedPtr motion_arm_service_;

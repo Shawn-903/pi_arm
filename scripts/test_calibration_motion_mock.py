@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from ament_index_python.packages import get_package_prefix
+from controller_manager_msgs.srv import ListControllers
 import rclpy
 from pi_arm_interfaces.msg import RobotState, TaskState
 from pi_arm_interfaces.srv import ManageMotor, StopMotion
@@ -25,6 +26,20 @@ def wait(node, condition, timeout=30.0):
         if condition():
             return
     raise AssertionError("timed out waiting for mock calibration task")
+
+
+def wait_for_trajectory_controller(node):
+    client = node.create_client(ListControllers, "/controller_manager/list_controllers")
+    wait(node, client.service_is_ready)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        reply = client.call_async(ListControllers.Request())
+        wait(node, reply.done, max(.1, deadline - time.monotonic()))
+        if any(c.name == "joint_trajectory_controller" and c.state == "active"
+               for c in reply.result().controller):
+            return
+        time.sleep(.1)
+    raise AssertionError("mock trajectory controller did not activate")
 
 
 def main():
@@ -51,6 +66,7 @@ def main():
             ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             wait(node, lambda: states and states[-1].hardware.calibrated and enable.service_is_ready())
             assert states[-1].hardware.calibration_id == "MOCK", "mock fixture required"
+            wait_for_trajectory_controller(node)
             future = enable.call_async(ManageMotor.Request(motor_id=0))
             wait(node, future.done)
             assert future.result().success, future.result().message
