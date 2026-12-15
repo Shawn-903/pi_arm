@@ -40,6 +40,10 @@ class Adapter:
         if stationary and self.moving:
             raise ExecutionError(2001, "motion during wait")
 
+    async def settled_state(self, instance, task_id):
+        await self.check(instance, stationary=not task_id)
+        return None if self.moving else self
+
     async def stop(self):
         self.stop_count += 1
         self.token = ""

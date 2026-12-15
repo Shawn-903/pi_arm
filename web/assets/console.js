@@ -74,6 +74,26 @@
     );
   const text = (id, value) => (document.getElementById(id).textContent = value);
   const number = (value) => typeof value === "number" && Number.isFinite(value);
+  // 仅用于打包姿态的提示，原始反馈和控制器限位保持不变。
+  const packingWarningMarginDeg = 0.02;
+  function isPackingLimitNoise(state) {
+    if (state.kinematics_error?.code !== "JOINT_COMMAND_LIMIT_WARNING" ||
+        state.robot_state !== "READY" || state.any_in_motion || state.any_error ||
+        state.motor_fresh?.length !== 6 || !state.motor_fresh.every(Boolean)) return false;
+    const packing = state.preset_poses?.packing?.target_joint_angles_deg;
+    const angles = state.current_joint_angles;
+    const model = state.model;
+    if (packing?.length !== 6 || angles?.length !== 6 ||
+        !number(model?.hold_tolerance_deg)) return false;
+    // 驱动只上报首个越界轴，其他轴的较大偏差也要保留提示。
+    return angles.every((q, i) => {
+      const bounds = model.joints?.[i]?.limits_deg;
+      return number(q) && number(packing[i]) &&
+        Math.abs(q - packing[i]) <= model.hold_tolerance_deg &&
+        bounds?.length === 2 && bounds.every(number) && bounds[0] < bounds[1] &&
+        q >= bounds[0] - packingWarningMarginDeg && q <= bounds[1] + packingWarningMarginDeg;
+    });
+  }
   function refresh(state, { fresh, permitted, connectionState }) {
     fresh = Boolean(fresh && state?.state_available !== false);
     window.PiArmViewer?.refresh(state, { fresh, connectionState });
@@ -119,16 +139,15 @@
           ? "等待 / 已过期"
           : "暂无数据",
     );
-    const problem =
-      fresh &&
-      state.kinematics_error?.code &&
-      state.kinematics_error.code !== "NONE";
     const fault = Boolean(
       fresh &&
         (state.any_error ||
           !state.kinematics_valid ||
           state.motion_stop_failed || state.execution?.stop_unconfirmed),
     );
+    const packingNoise = valid && !fault && isPackingLimitNoise(state);
+    const problem = fresh && !packingNoise &&
+      state.kinematics_error?.code && state.kinematics_error.code !== "NONE";
     const notice = document.getElementById("operatorNotice");
     notice.className =
       "notice " +
@@ -187,7 +206,8 @@
       const usable = valid && number(q);
       el.classList.toggle("unavailable", !usable);
       const roundoff = state?.model?.joint_roundoff_deg || 0;
-      el.classList.toggle("warn", usable && bounded && (q < bounds[0] - roundoff || q > bounds[1] + roundoff));
+      el.classList.toggle("warn", usable && bounded && !packingNoise &&
+        (q < bounds[0] - roundoff || q > bounds[1] + roundoff));
       el.querySelector(".joint-value>span").textContent = usable
         ? q.toFixed(2)
         : "--";

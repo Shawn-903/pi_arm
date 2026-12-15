@@ -12,6 +12,7 @@ from .plan import MOTIONS, number, validate_motion, validate_program
 from .store import utc_now, encode
 
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
+SETTLE_TIMEOUT_S = 3.0
 
 
 class ExecutionError(Exception):
@@ -340,6 +341,7 @@ class Engine:
             arrived=0.0,
             arrived_at="",
             arrived_task=0,
+            last_motion_task=0,
             previous_capture=None,
             previous_arrival=None,
         )
@@ -383,8 +385,10 @@ class Engine:
                     break
                 if run.doc["mode"] == "sdk" and time.monotonic() - run.heartbeat > self.heartbeat_timeout:
                     raise ExecutionError(3102, "脚本心跳超时")
+                # 等待计时器逐帧复核运动标志。暂停时计时器挂起，由续租循环检查静止。
                 await self.adapter.check(
-                    run.doc["controller_instance_id"], stationary=run.doc["phase"] == "wait"
+                    run.doc["controller_instance_id"],
+                    stationary=run.doc["phase"] == "wait" and not run.gate.is_set(),
                 )
                 await self.adapter.lease("renew", run.token)
         except Exception as error:
@@ -414,6 +418,28 @@ class Engine:
         if run.abort.is_set():
             raise ExecutionError(3101, "运行已停止")
 
+    async def wait_stationary(self, run, step):
+        remaining = step["seconds"]
+        unsettled = 0.0
+        while True:
+            await self.checkpoint(run)
+            state = await self.adapter.settled_state(run.doc["controller_instance_id"], run.last_motion_task)
+            if state is not None and remaining <= 0:
+                return
+            tick = time.monotonic()
+            await asyncio.sleep(0.02 if state is None else min(0.02, remaining))
+            if not run.gate.is_set():
+                continue
+            elapsed = time.monotonic() - tick
+            if state is None:
+                # 累计复核耗时，避免反复抖动让程序无限等待。
+                unsettled += elapsed
+                if unsettled >= SETTLE_TIMEOUT_S:
+                    raise ExecutionError(2001, "等待期间六轴运动标志累计 3 秒未清除")
+            else:
+                remaining = max(0.0, remaining - elapsed)
+                step["remaining_s"] = remaining
+
     async def perform(self, run):
         step = run.step
         await self.checkpoint(run)
@@ -434,14 +460,7 @@ class Engine:
         # 停止可能在落盘或目标受理期间到达，每个派发边界都再检查一次。
         await self.checkpoint(run)
         if step["type"] == "wait":
-            remaining = step["seconds"]
-            while remaining > 0:
-                await self.checkpoint(run)
-                tick = time.monotonic()
-                await asyncio.sleep(min(0.02, remaining))
-                if run.gate.is_set():
-                    remaining = max(0.0, remaining - (time.monotonic() - tick))
-                step["remaining_s"] = remaining
+            await self.wait_stationary(run, step)
         else:
             task_id = await self.adapter.move(step["type"], step["params"], run.token)
             step["task_id"] = run.doc["task_id"] = task_id
@@ -453,6 +472,7 @@ class Engine:
             step["sample"] = result.get("sample", {})
             if result.get("status") != "SUCCEEDED":
                 raise ExecutionError(result.get("code") or 3106, result.get("message") or "运动未成功结束")
+            run.last_motion_task = task_id
             if step.get("ab_leg") == "target":
                 run.arrived, run.arrived_at, run.arrived_task = (
                     time.monotonic() - run.started,

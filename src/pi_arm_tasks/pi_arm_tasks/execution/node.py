@@ -20,7 +20,7 @@ from pi_arm_websocket.protocol import Request
 from pi_arm_websocket.ros_bridge import RosBridge
 from pi_arm_websocket.state_payload import robot_state_payload, json_safe
 
-from .engine import Engine, ExecutionError
+from .engine import Engine, ExecutionError, SETTLE_TIMEOUT_S
 from .plan import validate_motion
 from .store import Store, encode
 
@@ -57,8 +57,33 @@ class Adapter:
             or not all(state.hardware.motor_fresh)
         ):
             raise ExecutionError(2001, "六轴反馈已过期")
-        if stationary and any(state.hardware.motor_moving):
+        if len(hardware.motor_moving) != 6 or len(hardware.moving) != 6:
+            raise ExecutionError(2001, "六轴运动状态不完整")
+        if stationary and (any(hardware.motor_moving) or any(hardware.moving) or state.state != state.READY):
             raise ExecutionError(2001, "等待期间检测到运动")
+        return state
+
+    async def settled_state(self, instance, task_id):
+        """只有本次已到位的任务可以等待运动标志清除。"""
+        state = await self.check(instance, stationary=not task_id)
+        if not task_id:
+            return state
+        task, hardware = state.task, state.hardware
+        if (task.task_id != task_id or task.status != task.SUCCEEDED or
+                task.arrival_state != "reached"):
+            raise ExecutionError(3104, "保持期间运动任务或到位状态已变化")
+        tolerance = task.goal_position_tolerance
+        if (not hardware.kinematics_valid or task.joint_names != hardware.joint_names or
+                len(task.target_positions) != 6 or len(hardware.positions) != 6 or
+                not math.isfinite(tolerance) or tolerance <= 0):
+            raise ExecutionError(2001, "无法核对六轴保持位置")
+        for i, (angle, target) in enumerate(zip(hardware.positions, task.target_positions), 1):
+            # 任务保存的 position_errors 是到位瞬间的快照，保持期间要用当前反馈重算。
+            if not abs(angle - target) <= tolerance:
+                raise ExecutionError(2001, f"保持期间 J{i} 偏离目标，超出到位容差")
+        if any(hardware.motor_moving) or any(hardware.moving) or state.state != state.READY:
+            return None
+        return state
 
     async def stop(self):
         before = self.bridge.state_snapshot()
@@ -126,6 +151,12 @@ class Adapter:
             if response.status == 5
             else "FAILED"
         )
+        if status == "SUCCEEDED":
+            deadline = time.monotonic() + SETTLE_TIMEOUT_S
+            while (state := await self.settled_state(instance, task_id)) is None:
+                if time.monotonic() >= deadline:
+                    raise ExecutionError(2001, "到位后 3 秒内未确认六轴静止")
+                await asyncio.sleep(0.02)
         sample = robot_state_payload(state)
         return dict(status=status, code=int(result.code), message=result.message, sample=json_safe(sample))
 

@@ -19,16 +19,19 @@ public:
   static constexpr double speed_confirm_sec = 0.15;
   static constexpr double settle_sec = 0.3;
   static constexpr double max_sample_gap_sec = 0.25;
+  static constexpr double output_span_rad = 0.02 * 3.14159265358979323846 / 180.0;
 
   void reset() { *this = MotionDetector{}; }
 
   bool update(
     double position, double position_time, double speed, double speed_time,
-    double now, bool fresh, double position_deadband, double speed_threshold)
+    double now, bool fresh, double position_deadband, double speed_threshold,
+    double span_limit = output_span_rad)
   {
     if (!fresh || !std::isfinite(position) || !std::isfinite(speed) ||
       !std::isfinite(position_time) || !std::isfinite(speed_time) || !std::isfinite(now) ||
       !std::isfinite(position_deadband) || position_deadband < 0.0 ||
+      !std::isfinite(span_limit) || span_limit < 0.0 ||
       !std::isfinite(speed_threshold) || speed_threshold < 0.0 ||
       position_time > now || speed_time > now ||
       now - position_time > max_sample_gap_sec || now - speed_time > max_sample_gap_sec)
@@ -52,7 +55,6 @@ public:
       return true;  // Require fresh observations before first reporting still.
     }
 
-    bool confirmed = false;
     if (position_time > position_time_) {
       position_time_ = position_time;
       // Retain one reference at/before the window boundary.
@@ -77,24 +79,52 @@ public:
       }
       const double displacement = history_.size() >= 4 ? second_high - second_low : 0.0;
       const double threshold = std::max(position_deadband, speed_threshold * elapsed);
-      confirmed = position_evidence_.update(
-        speed_sign(displacement, threshold), position_time, position_confirm_sec);
+      const bool beyond_ticks = speed_sign(displacement, threshold) != 0;
+      const bool excursion = beyond_ticks && speed_sign(displacement, span_limit) != 0;
+      const bool drift = beyond_ticks && !excursion &&
+        directed_drift(second_low, second_high, speed_threshold);
+      const bool confirmed = position_evidence_.update(
+        excursion || drift ? 1 : 0, position_time, position_confirm_sec);
+      // 位置跨度已覆盖 500 ms。旧位移留在窗口内时，不能逐帧重启停稳计时。
+      if (confirmed && (!position_active_ || drift)) {
+        last_motion_time_ = std::max(last_motion_time_, position_time);
+      }
+      position_active_ = confirmed;
     }
     if (speed_time > speed_time_) {
       speed_time_ = speed_time;
-      confirmed = speed_evidence_.update(
-        speed_sign(speed, speed_threshold), speed_time, speed_confirm_sec) || confirmed;
+      if (speed_evidence_.update(speed_sign(speed, speed_threshold), speed_time, speed_confirm_sec)) {
+        last_motion_time_ = std::max(last_motion_time_, speed_time);
+      }
     }
-    if (confirmed) {
-      moving_ = true;
-      last_motion_time_ = std::max(position_time, speed_time);
-    } else if (std::min(position_time, speed_time) - last_motion_time_ >= settle_sec) {
-      moving_ = false;
-    }
-    return moving_;
+    return position_active_ || std::min(position_time, speed_time) - last_motion_time_ < settle_sec;
   }
 
 private:
+  // 低速时协议速度可能量化为零。用完整窗口的趋势区分持续漂移和小幅往返。
+  bool directed_drift(double low, double high, double speed_threshold) const
+  {
+    if (history_.back().time - history_.front().time + 1e-12 < position_window_sec) {
+      return false;
+    }
+    double t = 0, x = 0, tt = 0, tx = 0, xx = 0;
+    for (const auto & sample : history_) {
+      const double dt = sample.time - history_.front().time;
+      const double dx = std::clamp(sample.position, low, high) - low;
+      t += dt;
+      x += dx;
+      tt += dt * dt;
+      tx += dt * dx;
+      xx += dx * dx;
+    }
+    const double count = history_.size();
+    tt -= t * t / count;
+    tx -= t * x / count;
+    xx -= x * x / count;
+    // 拟合斜率超过速度阈值，且线性趋势能解释至少 90% 的位置变化。
+    return std::abs(tx) > speed_threshold * tt && tx * tx >= 0.90 * tt * xx;
+  }
+
   static int speed_sign(double value, double threshold)
   {
     // Avoid a floating-point roundoff turning exactly two encoder ticks into
@@ -116,7 +146,7 @@ private:
   std::deque<Observation> history_;
   Evidence position_evidence_, speed_evidence_;
   bool initialized_{false};
-  bool moving_{true};
+  bool position_active_{false};
   double position_time_{0.0}, speed_time_{0.0}, last_motion_time_{0.0};
 };
 

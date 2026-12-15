@@ -190,6 +190,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     pi_arm_transmission::Vector6 output_velocities{};
     pi_arm_transmission::Vector6 output_deadbands{};
     pi_arm_transmission::Vector6 joint_deadbands{};
+    pi_arm_transmission::Vector6 joint_span_limits{};
     std::array<double, kAxisCount> angle_times{}, speed_times{};
     std::array<bool, kAxisCount> angle_valid{};
     std::array<bool, kAxisCount> velocity_valid{};
@@ -356,11 +357,13 @@ bool RealBackend::read(HardwareSample & sample) noexcept
         // contributions so opposite signs cannot cancel the noise allowance.
         for (std::size_t motor = 0; motor < kAxisCount; ++motor) {
           pi_arm_transmission::Vector6 basis{}, mapped{};
-          basis[motor] = output_deadbands[motor];
+          basis[motor] = 1.0;
           const auto resolution_status = kinematics_.output_to_joint_velocity(
             last_joint_positions_rad_, basis, mapped);
           for (std::size_t joint = 0; joint < kAxisCount; ++joint) {
-            joint_deadbands[joint] += resolution_status ? std::abs(mapped[joint]) : nan;
+            const double gain = resolution_status ? std::abs(mapped[joint]) : nan;
+            joint_deadbands[joint] += gain * output_deadbands[motor];
+            joint_span_limits[joint] += gain * MotionDetector::output_span_rad;
           }
         }
       }
@@ -394,7 +397,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       sample.in_motion[joint_index] = joint_motion_detectors_[joint_index].update(
         sample.positions_rad[joint_index], angle_time, sample.velocities_rad_s[joint_index],
         speed_time, seconds(now), fresh, joint_deadbands[joint_index],
-        config_.moving_speed_threshold_rad_s);
+        config_.moving_speed_threshold_rad_s, joint_span_limits[joint_index]);
     }
 
     const bool all_enabled =
