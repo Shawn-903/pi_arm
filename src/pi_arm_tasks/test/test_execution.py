@@ -22,6 +22,7 @@ class Adapter:
         self.stop_count = 0
         self.stop_failed = False
         self.moving = False
+        self.flag_pulse = False
 
     async def lease(self, operation, token, name=""):
         if operation == "acquire":
@@ -40,9 +41,9 @@ class Adapter:
         if stationary and self.moving:
             raise ExecutionError(2001, "motion during wait")
 
-    async def settled_state(self, instance, task_id):
-        await self.check(instance, stationary=not task_id)
-        return None if self.moving else self
+    async def wait_ready(self, instance, task_id):
+        await self.check(instance, stationary=True)
+        return not self.flag_pulse
 
     async def stop(self):
         self.stop_count += 1
@@ -73,8 +74,8 @@ class Adapter:
         return dict(status="SUCCEEDED", code=0)
 
 
-async def until(condition, timeout=4.0):
-    deadline = asyncio.get_running_loop().time() + timeout
+async def until(condition, timeout_s=4.0):
+    deadline = asyncio.get_running_loop().time() + timeout_s
     while not condition():
         if asyncio.get_running_loop().time() >= deadline:
             raise AssertionError("condition timed out")
@@ -152,6 +153,32 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.command("execution_resume", {})
         await until(lambda: self.engine.active.step is None)
         self.assertGreater(self.store.get("steps", step["step_id"])["elapsed_s"], 0.45)
+
+    async def test_transient_flag_does_not_restart_wait_or_allow_dispatch(self):
+        session = await self.open()
+        self.adapter.flag_pulse = True
+        await self.submit(session, command="wait", seconds=0.06)
+        await until(lambda: self.engine.active.step.get("remaining_s") == 0)
+        self.assertEqual(self.adapter.stop_count, 0)
+        self.adapter.flag_pulse = False
+        await until(lambda: self.engine.active.step is None)
+        await self.submit(session)
+        await until(lambda: self.engine.active.step is None)
+        self.adapter.flag_pulse = True
+        await self.submit(session)
+        await asyncio.sleep(0.07)
+        self.assertEqual(len(self.adapter.moves), 1)
+        self.adapter.flag_pulse = False
+        await until(lambda: self.engine.active.step is None)
+        self.assertEqual(len(self.adapter.moves), 2)
+
+    async def test_release_error_ends_session_with_confirmed_stop(self):
+        session = await self.open()
+        self.adapter.token = "revoked"
+        result = await self.engine.command("session_close", dict(session_id=session), "client")
+        self.assertEqual(result["status"], "FAILED")
+        self.assertTrue(result["stop_confirmed"])
+        self.assertIsNone(self.engine.active)
 
     async def test_pause_motion_is_a_step_boundary(self):
         session = await self.open()

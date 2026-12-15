@@ -91,11 +91,6 @@ public:
 
   ManagerNode()
   : Node("pi_arm_manager"),
-    task_claimed_(false),
-    stop_requested_(false),
-    stop_reason_(MotionStopReason::NONE),
-    next_task_id_(1),
-    still_frames_(0),
     linear_velocity_limit_(kMaxTransVelMps),
     linear_acceleration_limit_(kMaxTransAccMps2),
     angular_velocity_limit_(kMaxRotVelRadps),
@@ -125,6 +120,14 @@ public:
       throw std::runtime_error("invalid arrival verification parameters");
     }
     state_rate_ = declare_parameter("state_publish_rate_hz", 10.0);
+    if (!std::isfinite(hardware_timeout_) || hardware_timeout_ <= 0.0 ||
+      !std::isfinite(operation_timeout_) || operation_timeout_ <= 0.0 ||
+      !std::isfinite(motion_timeout_) || motion_timeout_ <= 0.0 ||
+      !std::isfinite(still_velocity_) || still_velocity_ < 0.0 ||
+      !std::isfinite(state_rate_) || state_rate_ <= 0.0)
+    {
+      throw std::runtime_error("invalid manager timeout, stationary velocity or state rate");
+    }
     follow_action_name_ = declare_parameter(
       "follow_joint_trajectory_action",
       std::string("/joint_trajectory_controller/follow_joint_trajectory"));
@@ -144,7 +147,7 @@ public:
     control_service_ = create_service<pi_arm_interfaces::srv::ControlSession>(
       "/pi_arm/control_session",
       std::bind(&ManagerNode::control_session, this, std::placeholders::_1,
-      std::placeholders::_2), rmw_qos_profile_services_default, control_group_);
+      std::placeholders::_2), rclcpp::ServicesQoS(), control_group_);
     control_timer_ = create_wall_timer(100ms, [this] {
         std::string expired;
         {
@@ -159,17 +162,17 @@ public:
     // starving against the default MutuallyExclusive group (timers/subscriptions).
     action_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     enable_client_ = create_client<pi_arm_interfaces::srv::ManageMotor>(
-      "/pi_arm/hardware/enable_motor", rmw_qos_profile_services_default, motor_reply_group_);
+      "/pi_arm/hardware/enable_motor", rclcpp::ServicesQoS(), motor_reply_group_);
     disable_client_ = create_client<pi_arm_interfaces::srv::ManageMotor>(
-      "/pi_arm/hardware/disable_motor", rmw_qos_profile_services_default, motor_reply_group_);
+      "/pi_arm/hardware/disable_motor", rclcpp::ServicesQoS(), motor_reply_group_);
     reset_client_ = create_client<pi_arm_interfaces::srv::ManageMotor>(
-      "/pi_arm/hardware/reset_motor", rmw_qos_profile_services_default, motor_reply_group_);
+      "/pi_arm/hardware/reset_motor", rclcpp::ServicesQoS(), motor_reply_group_);
     motion_arm_client_ = create_client<pi_arm_interfaces::srv::SetMotionArmed>(
-      "/pi_arm/hardware/set_motion_armed", rmw_qos_profile_services_default, service_group_);
+      "/pi_arm/hardware/set_motion_armed", rclcpp::ServicesQoS(), service_group_);
     reboot_client_ = create_client<pi_arm_interfaces::srv::ManageMotor>(
-      "/pi_arm/hardware/reboot_motor", rmw_qos_profile_services_default, motor_reply_group_);
+      "/pi_arm/hardware/reboot_motor", rclcpp::ServicesQoS(), motor_reply_group_);
     teaching_client_ = create_client<pi_arm_interfaces::srv::SetTeaching>(
-      "/pi_arm/hardware/set_teaching", rmw_qos_profile_services_default, service_group_);
+      "/pi_arm/hardware/set_teaching", rclcpp::ServicesQoS(), service_group_);
     teaching_service_ = create_service<pi_arm_interfaces::srv::SetTeaching>(
       "/pi_arm/set_teaching",
       [this](const std::shared_ptr<pi_arm_interfaces::srv::SetTeaching::Request> request,
@@ -214,7 +217,7 @@ public:
       "/pi_arm/stop_motion",
       std::bind(
         &ManagerNode::stop_callback, this, std::placeholders::_1,
-        std::placeholders::_2), rmw_qos_profile_services_default, service_group_);
+        std::placeholders::_2), rclcpp::ServicesQoS(), service_group_);
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(1.0, state_rate_));
     state_timer_ = create_wall_timer(
@@ -236,11 +239,11 @@ public:
     move_group_->setEndEffectorLink("tool0");
     load_joint_limits();
     ik_client_ = create_client<moveit_msgs::srv::GetPositionIK>(
-      "/compute_ik", rmw_qos_profile_services_default, service_group_);
+      "/compute_ik", rclcpp::ServicesQoS(), service_group_);
     preview_service_ = create_service<pi_arm_interfaces::srv::PreviewMotion>(
       "/pi_arm/preview_motion",
       std::bind(&ManagerNode::preview_motion, this, std::placeholders::_1, std::placeholders::_2),
-      rmw_qos_profile_services_default, service_group_);
+      rclcpp::ServicesQoS(), service_group_);
 
     movej_server_ = rclcpp_action::create_server<MoveJ>(
       this, "/pi_arm/movej",
@@ -800,7 +803,7 @@ private:
             name.c_str(), request->motor_id, response->code, response->message.c_str());
         }
       },
-      rmw_qos_profile_services_default, control_group_);
+      rclcpp::ServicesQoS(), control_group_);
   }
 
   std::uint64_t active_task_id()
@@ -811,7 +814,8 @@ private:
 
   bool set_motion_armed(
     const bool armed, std::uint64_t lease_id, const std::string & stage,
-    double max_output_velocity = 0.0, bool hold_position = false, std::string * detail = nullptr)
+    double max_output_velocity = 0.0, bool hold_position = false, std::string * detail = nullptr,
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max())
   {
     // Serialize arm/release RPCs, including scope guards racing with Stop.
     std::lock_guard<std::mutex> gate_lock(motion_gate_mutex_);
@@ -831,8 +835,11 @@ private:
         hold_position = false;
       }
     }
-    if (!motion_arm_client_->wait_for_service(
-        std::chrono::duration<double>(operation_timeout_)))
+    const auto remaining = [this, deadline]() {
+        const auto left = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now());
+        return std::chrono::duration<double>(std::clamp(left.count(), 0.0, operation_timeout_));
+      };
+    if (!motion_arm_client_->wait_for_service(remaining()) || std::chrono::steady_clock::now() >= deadline)
     {
       RCLCPP_ERROR(
         get_logger(), "motion gate service unavailable at %s", stage.c_str());
@@ -846,8 +853,7 @@ private:
     request->max_output_velocity = max_output_velocity;
     request->lease_id = lease_id;
     auto future = motion_arm_client_->async_send_request(request);
-    if (future.wait_for(std::chrono::duration<double>(operation_timeout_)) !=
-      std::future_status::ready)
+    if (future.wait_for(remaining()) != std::future_status::ready)
     {
       RCLCPP_ERROR(get_logger(), "motion gate timeout at %s", stage.c_str());
       if (detail) {*detail = "hardware motion service response timed out";}
@@ -917,8 +923,13 @@ private:
           task_.position_errors.push_back(task_.target_positions[i] - hardware_.positions[i]);
         }
       }
-      if (arrival_window_) {observe_arrival_locked();}
+      if (arrival_window_ || session_hold_) {observe_position_locked();}
       const auto state = aggregate_state(hardware_, task_);
+      if (session_hold_ && state != pi_arm_interfaces::msg::RobotState::READY &&
+        state != pi_arm_interfaces::msg::RobotState::RUNNING)
+      {
+        session_hold_->fail("hardware unavailable during hold");
+      }
       if (task_claimed_.load()) {
         hardware_stop_reason = motion_stop_reason_for_robot_state(state);
         if (hardware_stop_reason == MotionStopReason::NONE && hardware_.rejected_motion_lease != 0U &&
@@ -941,21 +952,13 @@ private:
     }
   }
 
-  uint8_t current_state()
+  uint8_t current_state_locked()
   {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    auto hardware = hardware_;
-    if ((now() - last_hardware_time_).seconds() > hardware_timeout_) {
-      hardware.connected = false;
+    const double age = (now() - last_hardware_time_).seconds();
+    if (age < 0.0 || age > hardware_timeout_) {
+      return pi_arm_interfaces::msg::RobotState::DISCONNECTED;
     }
-    const auto state = aggregate_state(hardware, task_);
-    // 活动任务在反馈稳定前保持 RUNNING；任务结束后由硬件反馈决定整机状态。
-    if (state == pi_arm_interfaces::msg::RobotState::READY &&
-      task_claimed_.load() && still_frames_.load() < 3)
-    {
-      return pi_arm_interfaces::msg::RobotState::RUNNING;
-    }
-    return state;
+    return aggregate_state(hardware_, task_);
   }
 
   static void invalidate_feedback(pi_arm_interfaces::msg::HardwareState & hardware)
@@ -972,21 +975,17 @@ private:
   void publish_state()
   {
     pi_arm_interfaces::msg::RobotState message;
-    bool stale = false;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
       message.hardware = hardware_;
-      stale = (now() - last_hardware_time_).seconds() > hardware_timeout_;
       message.task = task_;
+      message.state = current_state_locked();
+      if (session_hold_) {message.hold_error = session_hold_->error();}
     }
     message.stamp = now();
     message.controller_instance_id = controller_instance_id_;
-    if (stale) {invalidate_feedback(message.hardware);}
-    message.state = aggregate_state(message.hardware, message.task);
-    if (message.state == pi_arm_interfaces::msg::RobotState::READY &&
-      task_claimed_.load() && still_frames_.load() < 3)
-    {
-      message.state = pi_arm_interfaces::msg::RobotState::RUNNING;
+    if (message.state == pi_arm_interfaces::msg::RobotState::DISCONNECTED) {
+      invalidate_feedback(message.hardware);
     }
     message.state_name = state_name(message.state);
     state_pub_->publish(message);
@@ -1002,19 +1001,38 @@ private:
     response->code = 2003;
     response->message = "control session unavailable or expired";
     if (shutting_down_.load()) {return;}
+    std::lock_guard<std::mutex> state_lock(state_mutex_);
     if (request->operation == "acquire") {
       if (!control_token_.empty() || task_claimed_.load() || preview_active_.load() ||
-        current_state() != pi_arm_interfaces::msg::RobotState::READY) {return;}
+        current_state_locked() != pi_arm_interfaces::msg::RobotState::READY) {return;}
+      session_hold_.emplace(new_arrival_window(), hardware_.joint_names, hardware_.positions);
+      observe_position_locked();
+      if (!session_hold_->error().empty()) {
+        response->message = session_hold_->error();
+        session_hold_.reset();
+        return;
+      }
       control_token_ = controller_instance_id_ + ":" + std::to_string(++control_generation_);
     } else if (request->token.empty() || request->token != control_token_ ||
       now >= control_deadline_)
     {
       return;
-    } else if (request->operation == "release") {
-      if (task_claimed_.load()) {response->message = "motion is still active"; return;}
-      control_token_.clear();
-    } else if (request->operation != "renew") {
-      response->code = 1004; response->message = "invalid control operation"; return;
+    } else {
+      if (session_hold_) {
+        observe_position_locked();
+        if (!session_hold_->error().empty()) {
+          response->code = 2001;
+          response->message = session_hold_->error();
+          return;
+        }
+      }
+      if (request->operation == "release") {
+        if (task_claimed_.load()) {response->message = "motion is still active"; return;}
+        session_hold_.reset();
+        control_token_.clear();
+      } else if (request->operation != "renew") {
+        response->code = 1004; response->message = "invalid control operation"; return;
+      }
     }
     control_deadline_ = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
       std::chrono::duration<double>(control_lease_timeout_));
@@ -1032,7 +1050,12 @@ private:
       RCLCPP_WARN(get_logger(), "motion rejected while read-only preview is calculating");
       return false;
     }
-    const auto state = current_state();
+    std::unique_lock<std::mutex> state_lock(state_mutex_);
+    if (session_hold_) {
+      observe_position_locked();
+      if (!session_hold_->error().empty()) {return false;}
+    }
+    const auto state = current_state_locked();
     if (state != pi_arm_interfaces::msg::RobotState::READY) {
       RCLCPP_WARN(
         get_logger(), "%s REJECTED: robot not READY (state=%s still_frames=%d task_claimed=%d)",
@@ -1046,12 +1069,9 @@ private:
         get_logger(), "%s REJECTED: another task is already claimed", command.c_str());
       return false;
     }
-    begin_task(command);
-    uint64_t task_id = 0;
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      task_id = task_.task_id;
-    }
+    begin_task_locked(command);
+    const uint64_t task_id = task_.task_id;
+    state_lock.unlock();
     RCLCPP_INFO(
       get_logger(), "%s ACCEPTED: task_id=%lu",
       command.c_str(), static_cast<unsigned long>(task_id));
@@ -1059,12 +1079,13 @@ private:
     return true;
   }
 
-  void begin_task(const std::string & command)
+  void begin_task_locked(const std::string & command)
   {
     stop_requested_.store(false);
     stop_reason_.store(MotionStopReason::NONE);
     still_frames_.store(0);
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    session_hold_.reset();
+    task_has_session_ = !control_token_.empty();
     task_.task_id = next_task_id_.fetch_add(1);
     task_.command = command;
     task_.status = pi_arm_interfaces::msg::TaskState::RUNNING;
@@ -1090,11 +1111,12 @@ private:
       task_.progress = status == pi_arm_interfaces::msg::TaskState::SUCCEEDED ? 1.0F : task_.progress;
       task_.code = code;
       task_.message = message;
-      if (status == pi_arm_interfaces::msg::TaskState::CANCELED) {task_.arrival_state = "canceled";}
+      if (status == pi_arm_interfaces::msg::TaskState::SUCCEEDED) {task_.arrival_state = "reached";}
+      else if (status == pi_arm_interfaces::msg::TaskState::CANCELED) {task_.arrival_state = "canceled";}
       else if (status == pi_arm_interfaces::msg::TaskState::FAILED &&
         task_.arrival_state != "not_reached") {task_.arrival_state = "failed";}
+      task_claimed_.store(false);
     }
-    task_claimed_.store(false);
     if (status == pi_arm_interfaces::msg::TaskState::SUCCEEDED) {
       RCLCPP_INFO(
         get_logger(), "task finished ok: id=%lu cmd=%s",
@@ -1110,76 +1132,81 @@ private:
     }
   }
 
-  bool wait_still()
+  ArrivalWindow new_arrival_window() const
   {
-    const auto deadline = std::chrono::steady_clock::now() +
-      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-      std::chrono::duration<double>(motion_timeout_));
-    auto next_log = std::chrono::steady_clock::now();
-    while (rclcpp::ok() && std::chrono::steady_clock::now() < deadline) {
-      if (stop_requested_.load()) {
-        return false;
-      }
-      if (still_frames_.load() >= 3) {
-        return true;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= next_log) {
-        RCLCPP_INFO(
-          get_logger(), "wait_still: still_frames=%d remain=%.1fs",
-          still_frames_.load(),
-          std::chrono::duration<double>(deadline - now).count());
-        next_log = now + 1s;
-      }
-      std::this_thread::sleep_for(20ms);
-    }
-    return false;
+    return ArrivalWindow(arrival_stable_time_, goal_position_tolerance_, arrival_span_, arrival_drift_);
   }
 
-  // 在硬件回调内逐帧检查，保留两次任务线程唤醒之间发生的越界或断更。
-  void observe_arrival_locked()
+  // 硬件回调同时服务到位和保持，避免遗漏两次状态发布之间的短时超差。
+  void observe_position_locked()
   {
     const auto & hw = hardware_;
-    const auto all_fresh = [](const auto & values) {
-        return values.size() == ArrivalWindow::axes &&
-               std::all_of(values.begin(), values.end(), [](bool v) {return v;});
+    const auto valid = [](const auto & flags) {
+        return flags.size() == ArrivalWindow::axes &&
+               std::all_of(flags.begin(), flags.end(), [](bool value) {return value;});
+      };
+    const auto invalidate = [this]() {
+        if (arrival_window_) {arrival_window_->reset();}
+        if (session_hold_) {session_hold_->fail("invalid or stale hold feedback");}
       };
     if (!hw.connected || !hw.kinematics_valid || !hw.control_permitted ||
       hw.motion_stop_failed || hw.motion_stop_pending ||
-      hw.joint_names != task_.joint_names || hw.positions.size() != ArrivalWindow::axes ||
-      !all_fresh(hw.fresh) || !all_fresh(hw.motor_fresh) ||
+      !valid(hw.fresh) || !valid(hw.motor_fresh) || !valid(hw.enabled) || !valid(hw.motor_enabled) ||
+      hw.positions.size() != ArrivalWindow::axes || hw.velocities.size() != ArrivalWindow::axes ||
+      hw.moving.size() != ArrivalWindow::axes || hw.motor_moving.size() != ArrivalWindow::axes ||
       hw.motor_ages_sec.size() != ArrivalWindow::axes ||
       !std::all_of(hw.motor_ages_sec.begin(), hw.motor_ages_sec.end(),
         [](double age) {return std::isfinite(age) && age >= 0.0;}))
     {
-      arrival_window_->reset();
+      invalidate();
       return;
     }
     const auto stamp = rclcpp::Time(hw.stamp, get_clock()->get_clock_type());
     const double transit = (now() - stamp).seconds();
     const double oldest = *std::max_element(hw.motor_ages_sec.begin(), hw.motor_ages_sec.end());
     if (transit < 0.0 || transit + oldest > std::min(hardware_timeout_, ArrivalWindow::max_gap_sec)) {
-      arrival_window_->reset();
+      invalidate();
       return;
     }
-    arrival_window_->update(stamp.seconds(), oldest, task_.position_errors, hw.velocities);
+    if (arrival_window_) {
+      if (hw.joint_names != task_.joint_names) {arrival_window_->reset(); return;}
+      arrival_window_->update(stamp.seconds(), oldest, task_.position_errors, hw.velocities);
+    }
+    if (session_hold_) {
+      session_hold_->update(stamp.seconds(), oldest, hw.joint_names, hw.positions,
+        hw.velocities, reports_motion(hw));
+    }
   }
 
-  bool wait_arrival(std::string & blocker)
+  bool wait_arrival(
+    std::chrono::steady_clock::time_point deadline, std::string & blocker, bool & hold_failed)
   {
-    const auto start = std::chrono::steady_clock::now();
     std::unique_lock<std::mutex> lock(state_mutex_);
     task_.arrival_state = "settling";
-    arrival_window_.emplace(arrival_stable_time_, goal_position_tolerance_, arrival_span_, arrival_drift_);
-    while (rclcpp::ok() && !stop_requested_.load()) {
-      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-      if (elapsed >= arrival_timeout_) {break;}
+    arrival_window_.emplace(new_arrival_window());
+    std::optional<rclcpp::Time> retained_at;
+    while (rclcpp::ok() && !stop_requested_.load() && std::chrono::steady_clock::now() < deadline) {
       if ((now() - last_hardware_time_).seconds() > std::min(hardware_timeout_, ArrivalWindow::max_gap_sec)) {
         arrival_window_->reset();
       }
-      if (elapsed >= arrival_stable_time_ && arrival_window_->reached()) {
-        observe_arrival_locked();
+      if (arrival_window_->reached() && !reports_motion(hardware_) &&
+        (!retained_at || last_hardware_time_ > *retained_at))
+      {
+        observe_position_locked();
         if (arrival_window_->reached()) {
+          if (!retained_at) {
+            // 保持应答后复核一帧新反馈，沿用原窗口和截止时刻。
+            const auto id = task_.task_id;
+            lock.unlock();
+            const bool retained = set_motion_armed(false, id, "trajectory/hold", 0.0, true, &blocker, deadline);
+            retained_at = now();
+            lock.lock();
+            if (!retained) {hold_failed = std::chrono::steady_clock::now() < deadline; break;}
+            continue;
+          }
+          if (task_has_session_) {
+            session_hold_.emplace(std::move(*arrival_window_), task_.joint_names, task_.target_positions);
+          }
           arrival_window_.reset();
           return true;
         }
@@ -1188,7 +1215,10 @@ private:
       std::this_thread::sleep_for(20ms);
       lock.lock();
     }
-    blocker = arrival_window_->blocker();
+    if (!hold_failed) {
+      blocker = !arrival_window_->reached() ? arrival_window_->blocker() :
+        (reports_motion(hardware_) ? "motion flags not clear" : "no fresh feedback after hold");
+    }
     arrival_window_.reset();
     task_.arrival_state = "not_reached";
     return false;
@@ -1880,10 +1910,9 @@ private:
     };
     int lease_token = 0;
     std::unique_ptr<int, decltype(release)> lease_guard(&lease_token, release);
-    const double result_timeout = !goal.trajectory.points.empty() ?
-      direct_result_timeout(
-      rclcpp::Duration(goal.trajectory.points.back().time_from_start).seconds(),
-      motion_timeout_, arrival_timeout_ + operation_timeout_ + arrival_stable_time_ + 1.0) : motion_timeout_;
+    const double planned_duration = goal.trajectory.points.empty() ? 0.0 :
+      rclcpp::Duration(goal.trajectory.points.back().time_from_start).seconds();
+    const double result_timeout = trajectory_result_timeout(planned_duration, arrival_timeout_);
     bool direct_disarmed = false;
     bool stop_confirmed = true;
     const auto disarm_direct = [this, lease_id, &direct_disarmed, &stop_confirmed](const std::string & stage) {
@@ -1941,6 +1970,10 @@ private:
     }
     // 停止关闭硬件写入后，控制器仍可能回报接受目标；在此补发取消请求。
     if (stop_requested_.load()) {cancel_goal<Follow>(*follow_client_, follow_handle);}
+    // 控制器超过计划终点用掉的时间也计入本次到位预算。
+    using Clock = std::chrono::steady_clock;
+    const auto planned_end = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(planned_duration));
     auto result_future = follow_client_->async_get_result(follow_handle);
     const auto status = wait_future_logged(
       result_future, result_timeout, command + "/get_result");
@@ -1971,17 +2004,28 @@ private:
       RCLCPP_ERROR(
         get_logger(), "%s follow: result TIMEOUT, canceling goal", command.c_str());
       cancel_goal<Follow>(*follow_client_, follow_handle);
-      detail = "trajectory result timeout";
+      if (!stop_requested_.load() && !shutting_down_.load()) {
+        arrival_timed_out = true;
+        {
+          std::lock_guard<std::mutex> lock(state_mutex_);
+          task_.arrival_state = "not_reached";
+        }
+        detail = arrival_error("trajectory result timeout");
+      }
     }
     {
       std::lock_guard<std::mutex> lock(follow_mutex_);
       active_follow_goal_.reset();
     }
+    const auto deadline = std::min(Clock::now(), planned_end) +
+      std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(arrival_timeout_));
     std::string blocker;
-    if (backend_ok && !stop_requested_.load() && !wait_arrival(blocker)) {
+    bool hold_failed = false;
+    if (backend_ok && !stop_requested_.load() && !wait_arrival(deadline, blocker, hold_failed)) {
       backend_ok = false;
-      arrival_timed_out = true;
-      detail = arrival_error("settling") + "; " + blocker;
+      arrival_timed_out = !hold_failed;
+      detail = hold_failed ? "failed to retain position hold: " + blocker :
+        arrival_error("settling") + "; " + blocker;
     }
     // 到位超时仍返回失败。当前位置保持接管轨迹后，旧租约的清理不能再释放保持。
     bool held_after_timeout = false;
@@ -1990,11 +2034,14 @@ private:
       held_after_timeout = set_motion_armed(false, 0U, "arrival/current_position_hold", 0.0, true, &hold_detail);
       if (!held_after_timeout) {detail += "; hold unconfirmed: " + hold_detail;}
     }
-    if ((!backend_ok && !held_after_timeout) || stop_requested_.load() || handle->is_canceling()) {
+    if ((!backend_ok && !held_after_timeout && !hold_failed) ||
+      stop_requested_.load() || handle->is_canceling())
+    {
       disarm_direct("direct_move/follow_result");
     }
     if (!stop_confirmed) {backend_ok = false; detail += "; motor stop unconfirmed";}
-    completed = complete_action<ActionT>(handle, backend_ok, command, detail) || held_after_timeout;
+    completed = complete_action<ActionT>(handle, backend_ok, command, detail,
+      hold_failed ? 3003 : 3001) || held_after_timeout;
   }
 
   template<typename GoalHandleT, typename ResultT>
@@ -2010,7 +2057,7 @@ private:
   template<typename ActionT, typename GoalHandleT>
   bool complete_action(
     const std::shared_ptr<GoalHandleT> handle, bool backend_ok,
-    const std::string & command, const std::string & detail = "")
+    const std::string & command, const std::string & detail = "", int failure_code = 3001)
   {
     RCLCPP_INFO(
       get_logger(),
@@ -2055,34 +2102,25 @@ private:
     }
     if (!backend_ok) {
       result->success = false;
-      result->code = 3001;
+      result->code = failure_code;
       result->message = detail.empty() ? command + " backend failed" : detail;
       RCLCPP_ERROR(
         get_logger(), "%s aborted: code=%d message=%s",
         command.c_str(), result->code, result->message.c_str());
       return abort_failed_action(handle, result);
     }
-    publish_feedback<ActionT>(handle, 0.9F, "retaining_position_hold");
-    std::string hold_detail;
-    if (!set_motion_armed(false, active_task_id(), "trajectory/hold", 0.0, true, &hold_detail)) {
-      result->success = false;
-      result->code = 3003;
-      result->message = "failed to retain position hold: " + hold_detail;
-      return abort_failed_action(handle, result);
-    }
+    std::unique_lock<std::mutex> command_lock(command_mutex_);
     if (stop_requested_.load() || handle->is_canceling()) {
+      command_lock.unlock();
       return complete_action<ActionT>(handle, true, command, "motion stopped");
     }
     RCLCPP_INFO(get_logger(), "%s succeeded; holding position", command.c_str());
     result->success = true;
     result->code = 0;
     result->message = "ok";
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      task_.arrival_state = "reached";
-    }
     publish_feedback<ActionT>(handle, 1.0F, "completed");
     finish_task(pi_arm_interfaces::msg::TaskState::SUCCEEDED, 0, "ok");
+    command_lock.unlock();
     handle->succeed(result);
     return true;
   }
@@ -2107,6 +2145,11 @@ private:
     if (!expected_token.empty() && expected_token != control_token_) {return true;}
     if (expected_task && (!task_claimed_.load() || active_task_id() != expected_task)) {return true;}
     control_token_.clear();
+    {
+      std::lock_guard<std::mutex> state_lock(state_mutex_);
+      session_hold_.reset();
+      task_has_session_ = false;
+    }
     if (shutting_down_.load() && reason != MotionStopReason::NODE_SHUTDOWN) {
       if (detail) {*detail = "controller is shutting down";}
       record_stop_reason(reason);
@@ -2171,6 +2214,8 @@ private:
   double arrival_drift_;
   double arrival_timeout_;
   std::optional<ArrivalWindow> arrival_window_;
+  std::optional<SessionHold> session_hold_;
+  bool task_has_session_{false};
   std::map<std::string, JointLimits> joint_limits_;
   std::unique_ptr<pi_arm_transmission::CableKinematics> cable_;
   pi_arm_transmission::Vector6 protocol_ratios_{};
@@ -2204,11 +2249,11 @@ private:
   pi_arm_interfaces::msg::HardwareState hardware_;
   pi_arm_interfaces::msg::TaskState task_;
   rclcpp::Time last_hardware_time_{0, 0, RCL_ROS_TIME};
-  std::atomic_bool task_claimed_;
-  std::atomic_bool stop_requested_;
-  std::atomic<MotionStopReason> stop_reason_;
-  std::atomic_uint64_t next_task_id_;
-  std::atomic_int still_frames_;
+  std::atomic_bool task_claimed_{false};
+  std::atomic_bool stop_requested_{false};
+  std::atomic<MotionStopReason> stop_reason_{MotionStopReason::NONE};
+  std::atomic_uint64_t next_task_id_{1};
+  std::atomic_int still_frames_{0};
   std::atomic_int raw_still_frames_{0};
 
   std::unique_ptr<moveit::planning_interface::MoveGroupInterface> move_group_;

@@ -10,3 +10,5 @@ uint8 state
 string state_name
 pi_arm_interfaces/HardwareState hardware
 pi_arm_interfaces/TaskState task
+# A latched deviation during this session's hold. The completed task stays immutable.
+string hold_error

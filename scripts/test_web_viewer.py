@@ -262,7 +262,7 @@ def run_fixture(browser, url, screenshots):
     for failure in ('asset', 'webgl'):
         page = browser.new_page()
         errors = []
-        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('pageerror', lambda e, output=errors: output.append(str(e)))
         if failure == 'asset':
             page.route('**/model/manifest.json', lambda route: route.fulfill(status=404, body='fixture'))
         else:

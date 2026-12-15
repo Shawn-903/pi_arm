@@ -44,6 +44,13 @@ TEST(StateAggregator, PhysicalMotionIsRunningWithoutTask)
   task.status = TaskState::IDLE;
   hardware.moving[1] = true;
   EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task), RobotState::RUNNING);
+  hardware.moving[1] = false;
+  hardware.motor_moving[0] = true;
+  task.status = TaskState::SUCCEEDED;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task), RobotState::RUNNING);
+  hardware.motor_moving[0] = false;
+  hardware.motion_stop_pending = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task), RobotState::DISABLED);
 }
 
 TEST(StateAggregator, PendingStopDoesNotTurnFinishingTaskIntoHardwareFailure)

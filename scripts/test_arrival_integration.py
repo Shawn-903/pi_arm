@@ -138,6 +138,8 @@ class Fixture(Node):
         m.enabled=[True]*6;m.errors=[False]*6;m.moving=[False]*6;m.fresh=[True]*6
         m.error_codes=[0]*6;m.ages_sec=[0.]*6;m.motor_ids=list(range(1,7))
         m.motor_enabled=[True]*6;m.motor_errors=[False]*6;m.motor_moving=[False]*6
+        if self.mode == 'flag' and self.sent_at and time.monotonic() - self.sent_at < .4:
+            m.motor_moving[5] = True
         m.motor_fresh=[True]*6;m.motor_error_codes=[0]*6;m.motor_ages_sec=[0.]*6
         if self.faulted:m.errors[0]=True;m.motor_errors[0]=True
         m.calibrated=True;m.kinematics_valid=True;m.control_permitted=True
@@ -235,7 +237,7 @@ def main():
                     (armed,hold,lease) for armed,hold in releases],(mode,node.arm_requests)
                 print('PASS failure cleanup',mode,node.arm_requests,flush=True)
 
-            for mode in ('offset','settle','jitter','drift','controller_tolerance','timeout_hold_failure'):
+            for mode in ('offset','settle','jitter','flag','drift','controller_tolerance','timeout_hold_failure'):
                 node.mode=mode;node.goal=None;node.positions=[0.]*6;node.sent_at=0
                 node.arm_requests.clear();node.events.clear()
                 deadline=time.monotonic()+5
@@ -251,10 +253,10 @@ def main():
                 wrapped=await_future(handle.get_result_async(),10);result=wrapped.result
                 time.sleep(.15)
                 arrival=node.result_state.task.arrival_state
-                if mode in ('settle','jitter'):
+                if mode in ('settle','jitter','flag'):
                     assert result.success and arrival=='reached',(mode,result,arrival)
                     assert wrapped.status==GoalStatus.STATUS_SUCCEEDED,wrapped
-                    minimum = .55 if mode == 'settle' else .2
+                    minimum = {'settle': .55, 'flag': .4, 'jitter': .2}[mode]
                     assert node.disarmed_at-node.sent_at >= minimum, 'lease released before stable arrival'
                 else:
                     assert not result.success and arrival=='not_reached',(mode,result,arrival)
@@ -263,7 +265,7 @@ def main():
                     if mode == 'drift':assert 'J5 position is drifting' in result.message,result.message
                     if mode == 'timeout_hold_failure':assert 'hold unconfirmed: synthetic hold ACK loss' in result.message,result.message
                 lease=node.arm_requests[0][2]
-                if mode in ('settle','jitter'):
+                if mode in ('settle','jitter','flag'):
                     releases = [(False,True,lease)]
                 else:
                     releases = [(False,True,0)]
@@ -330,6 +332,20 @@ def main():
             assert await_future(node.control.call_async(ControlSession.Request(operation='release',token=lease.token))).success
             time.sleep(.3)
             assert not await_future(node.client.send_goal_async(goal)).accepted,'old token was reused'
+            guard = await_future(node.control.call_async(ControlSession.Request(operation='acquire', name='hold')))
+            assert guard.success
+            node.goal = None
+            node.positions[5] = math.radians(.05)
+            time.sleep(.12)
+            node.positions[5] = 0.
+            time.sleep(.25)
+            assert 'J6' in node.result_state.hold_error, node.result_state.hold_error
+            goal.control_token = guard.token
+            assert not await_future(node.client.send_goal_async(goal)).accepted
+            assert not await_future(node.control.call_async(ControlSession.Request(
+                operation='renew', token=guard.token))).success
+            assert await_future(node.stop.call_async(StopMotion.Request())).success
+            print('PASS hold excursion latched after return to target / next goal blocked', flush=True)
             expiring=await_future(node.control.call_async(ControlSession.Request(operation='acquire',name='expiry')))
             assert expiring.success
             before=len(node.arm_requests);time.sleep(3.4)

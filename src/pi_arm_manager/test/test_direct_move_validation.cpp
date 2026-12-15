@@ -17,14 +17,13 @@ TEST(DirectMoveValidation, FeedbackAllowanceNeverExpandsTargets)
   EXPECT_THROW(validate_direct_positions(limits, {"joint_02"}, {-1.06}, "start", true), std::runtime_error);
 }
 
-TEST(DirectMoveValidation, SlowPackingMoveOutlivesDefaultTimeout)
+TEST(DirectMoveValidation, ShortAndLongMotionsShareTheSameArrivalBudget)
 {
-  using pi_arm_manager::direct_result_timeout;
-  // 100.7 degrees at 0.2 degrees/s needs 503.5 seconds before settling.
-  EXPECT_DOUBLE_EQ(direct_result_timeout(100.7 / 0.2, 120.0, 5.0), 508.5);
-  EXPECT_DOUBLE_EQ(direct_result_timeout(2.0, 120.0, 5.0), 120.0);
-  EXPECT_THROW(direct_result_timeout(NAN, 120.0, 5.0), std::invalid_argument);
-  EXPECT_THROW(direct_result_timeout(-1.0, 120.0, 5.0), std::invalid_argument);
+  using pi_arm_manager::trajectory_result_timeout;
+  EXPECT_DOUBLE_EQ(trajectory_result_timeout(100.7 / 0.2, 10.0), 513.5);
+  EXPECT_DOUBLE_EQ(trajectory_result_timeout(2.0, 10.0), 12.0);
+  EXPECT_THROW(trajectory_result_timeout(NAN, 10.0), std::invalid_argument);
+  EXPECT_THROW(trajectory_result_timeout(-1.0, 10.0), std::invalid_argument);
 }
 
 TEST(DirectMoveValidation, HoldsUnselectedJointAtMeasuredAngleOrNearbyBoundary)

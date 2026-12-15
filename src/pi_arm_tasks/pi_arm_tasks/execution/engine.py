@@ -12,7 +12,6 @@ from .plan import MOTIONS, number, validate_motion, validate_program
 from .store import utc_now, encode
 
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
-SETTLE_TIMEOUT_S = 3.0
 
 
 class ExecutionError(Exception):
@@ -216,7 +215,10 @@ class Engine:
                 if run.step or params.get("abort"):
                     await self.stop(run, "控制会话异常退出" if params.get("abort") else "会话关闭时仍有任务")
                 else:
-                    await self.finish(run, "SUCCEEDED")
+                    try:
+                        await self.finish(run, "SUCCEEDED")
+                    except Exception as error:
+                        await self.stop(run, f"释放控制权失败：{error}", getattr(error, "code", 3104))
                 return deepcopy(run.doc)
             if command not in MOTIONS | {"wait", "program_start", "session_open"}:
                 raise ValueError("不支持的执行命令")
@@ -385,11 +387,7 @@ class Engine:
                     break
                 if run.doc["mode"] == "sdk" and time.monotonic() - run.heartbeat > self.heartbeat_timeout:
                     raise ExecutionError(3102, "脚本心跳超时")
-                # 等待计时器逐帧复核运动标志。暂停时计时器挂起，由续租循环检查静止。
-                await self.adapter.check(
-                    run.doc["controller_instance_id"],
-                    stationary=run.doc["phase"] == "wait" and not run.gate.is_set(),
-                )
+                await self.adapter.check(run.doc["controller_instance_id"])
                 await self.adapter.lease("renew", run.token)
         except Exception as error:
             await self.stop(run, str(error), getattr(error, "code", 3104))
@@ -418,27 +416,20 @@ class Engine:
         if run.abort.is_set():
             raise ExecutionError(3101, "运行已停止")
 
-    async def wait_stationary(self, run, step):
-        remaining = step["seconds"]
-        unsettled = 0.0
+    async def wait_stationary(self, run, step=None):
+        remaining = step["seconds"] if step is not None else 0.0
         while True:
             await self.checkpoint(run)
-            state = await self.adapter.settled_state(run.doc["controller_instance_id"], run.last_motion_task)
-            if state is not None and remaining <= 0:
+            ready = await self.adapter.wait_ready(run.doc["controller_instance_id"], run.last_motion_task)
+            # 保持异常由 manager 逐帧判定。短暂标志不修改计时，离开此步前仍须就绪。
+            if ready and remaining <= 0:
                 return
             tick = time.monotonic()
-            await asyncio.sleep(0.02 if state is None else min(0.02, remaining))
-            if not run.gate.is_set():
+            await asyncio.sleep(min(0.02, remaining) if remaining > 0 else 0.02)
+            if step is None or not run.gate.is_set():
                 continue
-            elapsed = time.monotonic() - tick
-            if state is None:
-                # 累计复核耗时，避免反复抖动让程序无限等待。
-                unsettled += elapsed
-                if unsettled >= SETTLE_TIMEOUT_S:
-                    raise ExecutionError(2001, "等待期间六轴运动标志累计 3 秒未清除")
-            else:
-                remaining = max(0.0, remaining - elapsed)
-                step["remaining_s"] = remaining
+            remaining = max(0.0, remaining - (time.monotonic() - tick))
+            step["remaining_s"] = remaining
 
     async def perform(self, run):
         step = run.step
@@ -462,6 +453,9 @@ class Engine:
         if step["type"] == "wait":
             await self.wait_stationary(run, step)
         else:
+            if run.last_motion_task:
+                await self.wait_stationary(run)
+                await self.checkpoint(run)
             task_id = await self.adapter.move(step["type"], step["params"], run.token)
             step["task_id"] = run.doc["task_id"] = task_id
             if run.abort.is_set():

@@ -141,7 +141,7 @@
     );
     const fault = Boolean(
       fresh &&
-        (state.any_error ||
+        (state.any_error || state.hold_error ||
           !state.kinematics_valid ||
           state.motion_stop_failed || state.execution?.stop_unconfirmed),
     );
@@ -165,6 +165,8 @@
       hint = "正在核验停止，请等待电机反馈。";
     } else if (state.motion_stop_failed || state.execution?.stop_unconfirmed || (!state.kinematics_valid && problem)) {
       hint = stopRecoveryHint(state);
+    } else if (state.hold_error) {
+      hint = `保持异常，已禁止下一步。原因为 ${state.hold_error}`;
     } else if (state.robot_state === "DISABLED" && state.kinematics_valid &&
       state.motor_fresh?.length === 6 && state.motor_fresh.every(Boolean) && state.motor_enabled?.includes(false)) {
       hint = "核对实物姿态后点“使能”，显示“就绪”时可发送新的运动。";

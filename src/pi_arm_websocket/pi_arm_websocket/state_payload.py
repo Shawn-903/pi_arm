@@ -127,6 +127,7 @@ def robot_state_payload(state: RobotState | None) -> dict[str, Any]:
     body["joint_fresh"] = list(state.hardware.fresh) if state else []
     body["joint_ages_sec"] = list(state.hardware.ages_sec) if state else []
     body['controller_instance_id'] = state.controller_instance_id if state else ''
+    body["hold_error"] = getattr(state, "hold_error", "")
     return body
 
 

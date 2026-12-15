@@ -11,6 +11,13 @@
 namespace pi_arm_manager
 {
 
+inline bool reports_motion(const pi_arm_interfaces::msg::HardwareState & hardware)
+{
+  const auto moving = [](bool value) {return value;};
+  return std::any_of(hardware.moving.begin(), hardware.moving.end(), moving) ||
+         std::any_of(hardware.motor_moving.begin(), hardware.motor_moving.end(), moving);
+}
+
 inline uint8_t aggregate_state(
   const pi_arm_interfaces::msg::HardwareState & hardware,
   const pi_arm_interfaces::msg::TaskState & task)
@@ -64,18 +71,14 @@ inline uint8_t aggregate_state(
   {
     return pi_arm_interfaces::msg::RobotState::DISABLED;
   }
-  if (!hardware.control_permitted) {
+  if (!hardware.control_permitted || hardware.motion_stop_pending) {
     const bool rejected = hardware.rejected_motion_lease != 0U && hardware.rejected_motion_lease == task.task_id;
     if ((hardware.motion_stop_pending || rejected) && task.status == pi_arm_interfaces::msg::TaskState::RUNNING) {
       return pi_arm_interfaces::msg::RobotState::RUNNING;
     }
     return pi_arm_interfaces::msg::RobotState::DISABLED;
   }
-  if (task.status == pi_arm_interfaces::msg::TaskState::RUNNING ||
-    std::any_of(hardware.moving.begin(), hardware.moving.end(), [](bool value) {return value;}) ||
-    std::any_of(
-      hardware.motor_moving.begin(), hardware.motor_moving.end(), [](bool value) {return value;}))
-  {
+  if (task.status == pi_arm_interfaces::msg::TaskState::RUNNING || reports_motion(hardware)) {
     return pi_arm_interfaces::msg::RobotState::RUNNING;
   }
   return pi_arm_interfaces::msg::RobotState::READY;

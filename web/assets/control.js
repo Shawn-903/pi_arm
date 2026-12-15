@@ -121,6 +121,7 @@ function refreshControlGate() {
     !lastState?.read_only &&
     !lastState?.teaching_active &&
     !lastState?.execution?.stop_unconfirmed &&
+    !lastState?.hold_error &&
     acceptedTaskId === null &&
     acceptedRunId === null &&
     fresh &&
@@ -384,6 +385,7 @@ function sendCommand(cmd, params = {}, options = {}) {
     (!lastState ||
       Date.now() - lastStateAt >= 1500 ||
       lastState.teaching_active ||
+      lastState.hold_error ||
       !lastState.control_permitted ||
       lastState.robot_state !== "READY" ||
       acceptedTaskId !== null ||

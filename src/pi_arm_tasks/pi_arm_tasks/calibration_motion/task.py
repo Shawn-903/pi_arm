@@ -18,6 +18,9 @@ from rclpy.node import Node
 from .plan import JOINT_NAMES, finite_number, validate_poses
 
 
+DEFAULT_SPEED_RAD_S = math.radians(5)
+
+
 class CalibrationMotionError(RuntimeError):
     def __init__(self, message, *, stop_confirmed=None):
         super().__init__(message)
@@ -178,8 +181,8 @@ class CalibrationMotionTask(Node):
             "calibration_id": hardware.calibration_id,
         }
 
-    def run(self, poses, output_path, *, joint_speed_rad_s=math.radians(5),
-            output_speed_rad_s=math.radians(5), motion_timeout_sec=180.0):
+    def run(self, poses, output_path, *, joint_speed_rad_s=DEFAULT_SPEED_RAD_S,
+            output_speed_rad_s=DEFAULT_SPEED_RAD_S, motion_timeout_sec=180.0):
         """运行一组姿态，返回保存的采样点数；失败时抛出 CalibrationMotionError。"""
         if not self._run_lock.acquire(blocking=False):
             raise RuntimeError("this calibration task is already running")

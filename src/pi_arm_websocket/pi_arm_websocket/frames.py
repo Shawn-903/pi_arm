@@ -42,6 +42,11 @@ def pose_record(frame, position, q):
                 rpy_deg=[math.degrees(v) for v in (roll, pitch, yaw)], quaternion_xyzw=q)
 
 
+def _origin_vector(origin, attr):
+    value = origin.get(attr, '0 0 0') if origin is not None else '0 0 0'
+    return [float(v) for v in value.split()]
+
+
 class FrameModel:
     def __init__(self, path, joint_names, planning_limits_file=None):
         raw = Path(path).read_bytes()
@@ -51,10 +56,10 @@ class FrameModel:
         for element in ET.fromstring(raw).findall('joint'):
             origin, axis, mimic = element.find('origin'), element.find('axis'), element.find('mimic')
             limit = element.find('limit')
-            vector = lambda attr: [float(v) for v in (origin.get(attr, '0 0 0') if origin is not None else '0 0 0').split()]
             self.joints[element.get('name')] = dict(
                 parent=element.find('parent').get('link'), child=element.find('child').get('link'),
-                kind=element.get('type'), xyz=vector('xyz'), rotation=quaternion(vector('rpy')),
+                kind=element.get('type'), xyz=_origin_vector(origin, 'xyz'),
+                rotation=quaternion(_origin_vector(origin, 'rpy')),
                 limits=None if limit is None else [math.degrees(float(limit.get(key))) for key in ('lower', 'upper')],
                 axis=[float(v) for v in (axis.get('xyz') if axis is not None else '1 0 0').split()],
                 mimic=None if mimic is None else (mimic.get('joint'), float(mimic.get('multiplier', '1')), float(mimic.get('offset', '0'))))

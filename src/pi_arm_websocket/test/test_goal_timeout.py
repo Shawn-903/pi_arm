@@ -65,11 +65,24 @@ class Bridge:
         self._active_goals = []
 
     def state_snapshot(self):
-        return SimpleNamespace(state=RobotState.READY, state_name="READY",
+        return SimpleNamespace(state=RobotState.READY, state_name="READY", hold_error="",
                                task=SimpleNamespace(status=TaskState.IDLE))
 
     def get_logger(self):
         return SimpleNamespace(**{key: lambda message: None for key in ("error", "warning", "info")})
+
+
+def test_completed_task_does_not_override_motion_or_hold_fault():
+    bridge = Bridge(Client(Goal()))
+    state = bridge.state_snapshot()
+    state.task.status = TaskState.SUCCEEDED
+    bridge.state_snapshot = lambda: state
+    state.state, state.state_name = RobotState.RUNNING, "RUNNING"
+    with pytest.raises(ProtocolError, match="RUNNING"):
+        asyncio.run(bridge.send_goal("direct", SimpleNamespace()))
+    state.state, state.hold_error = RobotState.READY, "J6 position is drifting"
+    with pytest.raises(ProtocolError, match="保持异常"):
+        asyncio.run(bridge.send_goal("direct", SimpleNamespace()))
 
 
 def test_accepted_goal_without_feedback_is_cancelled_and_terminal_result_checked():

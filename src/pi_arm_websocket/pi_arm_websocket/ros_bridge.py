@@ -147,13 +147,14 @@ class RosBridge(Node):
                 return None
             return self._state
 
-    async def wait_future(self, future: Any, timeout: float | None = None) -> Any:
+    async def wait_future(self, future: Any, timeout_sec: float | None = None) -> Any:
         # ROS 回调通知完成，等待放到工作线程，避免阻塞 WebSocket 的 asyncio 循环。
         completed = threading.Event()
         future.add_done_callback(lambda _: completed.set())
-        ok = await asyncio.to_thread(completed.wait, timeout or self.timeout)
+        limit = self.timeout if timeout_sec is None else timeout_sec
+        ok = await asyncio.to_thread(completed.wait, limit)
         if not ok:
-            self.get_logger().error(f"ROS future 超时 ({timeout or self.timeout:.1f}s)")
+            self.get_logger().error(f"ROS future 超时 ({limit:.1f}s)")
             raise ProtocolError(CODE_COMMAND_FAILED, "ROS 请求超时")
         exception = future.exception()
         if exception is not None:
@@ -243,20 +244,14 @@ class RosBridge(Node):
         if state is None:
             self.get_logger().warning(f"action {action_name} 拒绝: 状态尚未就绪")
             raise ProtocolError(CODE_STATE_UNAVAILABLE, "机械臂状态尚未就绪")
-        # 任务忙闲取自 TaskState；失败后的静止防抖可能暂时保留整机 RUNNING。
-        # 后续准入检查再结合整机状态和后端执行条件判断。
         if state.task.status == TaskState.RUNNING:
             self.get_logger().warning(
                 f"action {action_name} 拒绝: 忙 (task={state.task.command}/{state.task.task_id})"
             )
             raise ProtocolError(CODE_MOTION_BUSY, "已有运动任务正在运行")
-        effective_state = state.state
-        if (
-            effective_state == RobotState.RUNNING
-            and state.task.status != TaskState.RUNNING
-        ):
-            effective_state = RobotState.READY
-        if effective_state != RobotState.READY:
+        if state.hold_error:
+            raise ProtocolError(CODE_STATE_UNAVAILABLE, f"保持异常：{state.hold_error}")
+        if state.state != RobotState.READY:
             self.get_logger().warning(
                 f"action {action_name} 拒绝: 状态={state.state_name}"
             )
@@ -281,7 +276,7 @@ class RosBridge(Node):
         except (ProtocolError, asyncio.CancelledError):
             acceptance.add_done_callback(self._cancel_late_goal)
             raise ProtocolError(CODE_COMMAND_FAILED,
-                "目标接受状态未知；已安排取消迟到目标，请检查任务状态，必要时点击停止")
+                "目标接受状态未知；已安排取消迟到目标，请检查任务状态，必要时点击停止") from None
         if not goal_handle.accepted:
             self.get_logger().warning(f"action goal 被 manager 拒绝: {action_name}")
             raise ProtocolError(CODE_MOTION_BUSY, "运动目标被拒绝")

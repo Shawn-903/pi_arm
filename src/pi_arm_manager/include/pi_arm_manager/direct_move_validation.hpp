@@ -25,16 +25,14 @@ struct JointLimits
   double feedback_tolerance{0.0};
 };
 
-// A slow full-arm move can legitimately exceed the default result timeout.
-inline double direct_result_timeout(
-  double trajectory_seconds, double default_timeout, double completion_margin)
+// 轨迹按实际时长执行，控制器和 manager 从计划终点起共用到位时间。
+inline double trajectory_result_timeout(double trajectory_seconds, double completion_margin)
 {
   if (!std::isfinite(trajectory_seconds) || trajectory_seconds < 0.0 ||
-    !std::isfinite(default_timeout) || default_timeout <= 0.0 ||
     !std::isfinite(completion_margin) || completion_margin <= 0.0 ||
     !std::isfinite(trajectory_seconds + completion_margin))
-  {throw std::invalid_argument("invalid direct_move result timeout");}
-  return std::max(default_timeout, trajectory_seconds + completion_margin);
+  {throw std::invalid_argument("invalid trajectory result timeout");}
+  return trajectory_seconds + completion_margin;
 }
 
 inline double direct_hold_position(const std::string & name, const JointLimits & bounds, double measured)

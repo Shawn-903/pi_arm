@@ -262,10 +262,10 @@ class Arm:
             if not params.get("session_id"):
                 # 关闭发起请求的连接，服务端按连接回收迟到的 SDK 会话。
                 self._socket.close()
-                raise ArmError(3107, f"请求 {params['request_id']} 的受理结果未知，连接已关闭")
+                raise ArmError(3107, f"请求 {params['request_id']} 的受理结果未知，连接已关闭") from None
             confirmed = self._stop_after_error(params["session_id"])
             raise ArmError(3107, f"请求 {params['request_id']} 的受理结果未知，已请求停止",
-                           run_id=params["session_id"], stop_confirmed=confirmed)
+                           run_id=params["session_id"], stop_confirmed=confirmed) from None
 
     def _heartbeats(self):
         while not self._closed.wait(0.5):
@@ -317,7 +317,10 @@ class Arm:
             raise
         else:
             if self._session is session:
-                self._rpc("session_close", dict(session_id=session["session_id"]))
+                result = self._rpc("session_close", dict(session_id=session["session_id"]), timeout_s=20.0)
+                if result.get("status") != "SUCCEEDED":
+                    raise ArmError(result.get("code") or 3106, result.get("message") or "控制会话异常结束",
+                                   run_id=session["run_id"], stop_confirmed=result.get("stop_confirmed"))
         finally:
             if self._session is session:
                 self._session = None

@@ -46,21 +46,19 @@ static void validate_output_segment(
   const pi_arm_transmission::CableKinematics & cable)
 {
   pi_arm_transmission::Vector6 previous{};
-  std::array<double, 7> times{};
-  size_t count = 0;
+  std::vector<double> times;
   for (size_t i = 0; i < end.size(); ++i) {
     previous[i] = std::clamp(start[i], lower[i], upper[i]);
     if (start[i] != previous[i] && start[i] != end[i]) {
-      times[count++] = (previous[i] - start[i]) / (end[i] - start[i]);
+      times.push_back((previous[i] - start[i]) / (end[i] - start[i]));
     }
   }
   // 容差区的反馈开始向内运动时，写入层会逐轴截到标准限位。
   // 每个关节进入标准范围的时刻都是实际路径的折点。
-  times[count++] = 1.0;
-  std::sort(times.begin(), times.begin() + count);
-  for (size_t k = 0; k < count; ++k) {
+  std::sort(times.begin(), times.end());
+  for (size_t k = 0; k <= times.size(); ++k) {
     auto next = end;
-    if (times[k] < 1.0) {
+    if (k < times.size() && times[k] < 1.0) {
       for (size_t i = 0; i < end.size(); ++i) {
         next[i] = std::clamp(start[i] + times[k] * (end[i] - start[i]), lower[i], upper[i]);
       }

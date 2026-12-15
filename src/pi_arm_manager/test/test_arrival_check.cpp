@@ -36,6 +36,15 @@ TEST_F(Arrival, InBandPositionWithQuantizedVelocitySettlesOnce)
   EXPECT_EQ(window.blocker(), "J6 outside position tolerance");
 }
 
+TEST_F(Arrival, AQuantizedStepAtTheWindowCenterIsNotContinuousDrift)
+{
+  for (int i = 0; i <= 10; ++i) {
+    errors[5] = i < 5 ? 0.01 : 0.02;
+    sample(i * 0.05);
+  }
+  EXPECT_TRUE(window.reached()) << window.blocker();
+}
+
 TEST_F(Arrival, SlowDriftAndSustainedSpeedOnAnotherJointBlockArrival)
 {
   for (int i = 0; i <= 4; ++i) {
@@ -87,5 +96,45 @@ TEST_F(Arrival, MalformedOrNonfiniteFeedbackResetsTheWindow)
   velocities[1] = std::numeric_limits<double>::quiet_NaN();
   stationary(1.0);
   EXPECT_EQ(window.blocker(), "J2 invalid joint feedback");
+}
+
+TEST_F(Arrival, HoldFiltersFlagPulsesAndLatchesDisplacementBetweenPublications)
+{
+  const std::vector<std::string> names{"1", "2", "3", "4", "5", "6"};
+  stationary(0.0);
+  pi_arm_manager::SessionHold hold(window, names, errors);
+  std::vector<double> q(6);
+  for (int i = 1; i <= 8; ++i) {
+    q[5] = i % 2 ? 0.005 : -0.005;
+    velocities[5] = i % 2 ? 0.4 : -0.4;
+    hold.update(0.5 + i * 0.0625, 0, names, q, velocities, i < 5);
+  }
+  ASSERT_TRUE(hold.error().empty()) << hold.error();
+  q[5] = 0.04;
+  hold.update(1.02, 0, names, q, velocities, false);
+  q[5] = 0.0;
+  hold.update(1.04, 0, names, q, velocities, false);
+  EXPECT_EQ(hold.error(), "J6 position span exceeds limit");
+}
+
+TEST_F(Arrival, HoldDetectsDriftSustainedFlagsAndLostFeedback)
+{
+  const std::vector<std::string> names{"1", "2", "3", "4", "5", "6"};
+  pi_arm_manager::SessionHold drift(window, names, errors), flags(window, names, errors),
+    gap(window, names, errors), displaced(window, names, errors);
+  for (int i = 0; i <= 4; ++i) {
+    std::vector<double> q(6);
+    q[0] = 0.004 * i;
+    drift.update(i * 0.125, 0, names, q, velocities, false);
+    flags.update(i * 0.125, 0, names, errors, velocities, true);
+  }
+  EXPECT_EQ(drift.error(), "J1 position is drifting");
+  EXPECT_EQ(flags.error(), "continuous motion during hold");
+  gap.update(0.0, 0, names, errors, velocities, false);
+  gap.update(0.3, 0, names, errors, velocities, false);
+  EXPECT_FALSE(gap.error().empty());
+  errors[1] = 0.21;
+  displaced.update(0.0, 0, names, errors, velocities, false);
+  EXPECT_EQ(displaced.error(), "J2 outside position tolerance");
 }
 }  // namespace

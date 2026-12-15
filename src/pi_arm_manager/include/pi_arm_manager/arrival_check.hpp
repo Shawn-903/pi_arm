@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pi_arm_manager
@@ -30,6 +32,8 @@ public:
   }
 
   bool reached() const {return reason_ == nullptr;}
+  double duration() const {return duration_;}
+  bool violated() const {return axis_ >= 0;}
 
   std::string blocker() const
   {
@@ -39,7 +43,7 @@ public:
 
   // time 是硬件快照时刻，oldest_age 是六轴所用反馈中最旧一项的年龄。
   void update(double time, double oldest_age, const std::vector<double> & errors,
-    const std::vector<double> & velocities)
+    const std::vector<double> & velocities, bool holding = false)
   {
     if (!std::isfinite(time) || !std::isfinite(oldest_age) || oldest_age < 0.0 ||
       oldest_age > max_gap_sec || errors.size() != axes || velocities.size() != axes)
@@ -77,11 +81,10 @@ public:
     }
     reason_ = "insufficient continuous feedback";
     axis_ = -1;
-    if (time - samples_.front().time < duration_ ||
-      std::count_if(samples_.begin(), samples_.end(), [](const Sample & s) {return s.independent;}) < 4)
-    {
-      return;
-    }
+    const bool complete = time - samples_.front().time >= duration_ &&
+      std::count_if(samples_.begin(), samples_.end(), [](const Sample & s) {return s.independent;}) >= 4;
+    // 保持中一旦已有样本证明发生位移，可立即报告，无需等满一个窗口。
+    if (!complete && !holding) {return;}
 
     // 用相对时间作最小二乘拟合，避免 UTC 时间戳的量级影响慢漂移计算。
     const double origin = samples_.front().time;
@@ -105,7 +108,12 @@ public:
       }
       axis_ = static_cast<int>(i);
       if (high - low > max_span_) {reason_ = "position span exceeds limit"; return;}
-      if (std::abs(covariance) > max_drift_ * time_variance) {
+      if (!complete) {continue;}
+      // 小台阶位于窗口中间时，拟合斜率可超过实际跨度对应的平均速度。
+      // 同时检查跨度，避免把一个量化台阶当成持续漂移。
+      if (high - low > max_drift_ * duration_ + 1e-12 &&
+        std::abs(covariance) > max_drift_ * time_variance)
+      {
         reason_ = "position is drifting";
         return;
       }
@@ -114,7 +122,7 @@ public:
         return;
       }
     }
-    reason_ = nullptr;
+    if (complete) {reason_ = nullptr;}
     axis_ = -1;
   }
 
@@ -131,6 +139,58 @@ private:
   double last_independent_ = -std::numeric_limits<double>::infinity();
   const char * reason_ = "waiting for fresh feedback";
   int axis_ = -1;
+};
+
+// 会话内沿用到位窗口，短暂运动标志单独观察。异常保留到会话结束，
+// 避免两次 ROS 状态发布之间发生的位移被后续正常反馈覆盖。
+class SessionHold
+{
+public:
+  SessionHold(ArrivalWindow window, const std::vector<std::string> & names,
+    const std::vector<double> & target)
+  : window_(std::move(window)), names_(names), target_(target) {}
+
+  void fail(const std::string & reason)
+  {
+    if (error_.empty()) {error_ = reason;}
+  }
+  const std::string & error() const {return error_;}
+
+  void update(double time, double oldest_age, const std::vector<std::string> & names,
+    const std::vector<double> & positions, const std::vector<double> & velocities, bool moving)
+  {
+    if (!error_.empty()) {return;}
+    if (names != names_ || names.size() != ArrivalWindow::axes ||
+      positions.size() != ArrivalWindow::axes || target_.size() != ArrivalWindow::axes ||
+      velocities.size() != ArrivalWindow::axes || !std::isfinite(time) ||
+      !std::isfinite(oldest_age) || oldest_age < 0.0 || oldest_age > ArrivalWindow::max_gap_sec ||
+      (last_ && (time < *last_ || time - *last_ > ArrivalWindow::max_gap_sec)))
+    {
+      fail("invalid or interrupted hold feedback");
+      return;
+    }
+    last_ = time;
+    for (std::size_t i = 0; i < ArrivalWindow::axes; ++i) {
+      errors_[i] = target_[i] - positions[i];
+    }
+    window_.update(time, oldest_age, errors_, velocities, true);
+    if (window_.violated()) {fail(window_.blocker());}
+    if (!moving) {
+      moving_since_.reset();
+    } else if (!moving_since_) {
+      moving_since_ = time;
+    } else if (time - *moving_since_ >= window_.duration()) {
+      fail("continuous motion during hold");
+    }
+  }
+
+private:
+  ArrivalWindow window_;
+  std::vector<std::string> names_;
+  std::vector<double> target_;
+  std::vector<double> errors_ = std::vector<double>(ArrivalWindow::axes);
+  std::optional<double> last_, moving_since_;
+  std::string error_;
 };
 
 }  // namespace pi_arm_manager
