@@ -1,0 +1,6 @@
+# 当前没有环境点云或深度相机。MoveIt 用 ~ 明确跳过这个地图更新器。
+octomap_resolution: 0.1  # 米，沿用当前地图分辨率
+sensors:
+  - environment
+environment:
+  sensor_plugin: "~"

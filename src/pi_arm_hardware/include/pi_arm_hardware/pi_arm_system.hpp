@@ -3,6 +3,7 @@
 #include "pi_arm_hardware/backend.hpp"
 
 #include <hardware_interface/system_interface.hpp>
+#include <hardware_interface/types/hardware_component_interface_params.hpp>
 #include <pi_arm_interfaces/msg/hardware_state.hpp>
 #include <pi_arm_interfaces/srv/manage_motor.hpp>
 #include <pi_arm_interfaces/srv/set_motion_armed.hpp>
@@ -26,7 +27,7 @@ public:
   ~PiArmSystem() override;
 
   hardware_interface::CallbackReturn on_init(
-    const hardware_interface::HardwareInfo & info) override;
+    const hardware_interface::HardwareComponentInterfaceParams & params) override;
   std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
 

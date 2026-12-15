@@ -74,7 +74,7 @@ const char * to_string(const KinematicsError error) noexcept
   return "UNKNOWN";
 }
 
-CableKinematics::CableKinematics(CableKinematicsParameters parameters)
+CableKinematics::CableKinematics(const CableKinematicsParameters & parameters)
 : parameters_(parameters)
 {
   for (const int direction : parameters_.output_directions) {

@@ -10,9 +10,10 @@
 namespace
 {
 
-hardware_interface::HardwareInfo mock_hardware_info()
+hardware_interface::HardwareComponentInterfaceParams mock_parameters()
 {
-  hardware_interface::HardwareInfo info;
+  hardware_interface::HardwareComponentInterfaceParams params;
+  auto & info = params.hardware_info;
   info.name = "configuration_test";
   info.type = "system";
   info.hardware_parameters = {
@@ -40,38 +41,35 @@ hardware_interface::HardwareInfo mock_hardware_info()
     limits.max_velocity = 1.0;
     info.joints.push_back(std::move(joint));
   }
-  return info;
+  return params;
 }
 
 TEST(SystemConfiguration, RejectsInvalidJointCount)
 {
-  auto missing = mock_hardware_info();
-  missing.joints.pop_back();
-  auto duplicate = mock_hardware_info();
-  duplicate.joints.push_back(duplicate.joints.back());
-  auto empty = mock_hardware_info();
-  empty.joints.clear();
-  for (const auto & info : {missing, duplicate, empty}) {
-    SCOPED_TRACE(info.joints.size());
+  for (const auto count : {0U, 5U, 7U}) {
+    SCOPED_TRACE(count);
+    auto params = mock_parameters();
+    auto & joints = params.hardware_info.joints;
+    joints.resize(count, joints.back());
     pi_arm_hardware::PiArmSystem system;
-    EXPECT_EQ(system.on_init(info), hardware_interface::CallbackReturn::ERROR);
+    EXPECT_EQ(system.on_init(params), hardware_interface::CallbackReturn::ERROR);
   }
 }
 
 TEST(SystemConfiguration, ValidConfigurationExportsSixJointInterfaces)
 {
   pi_arm_hardware::PiArmSystem system;
-  ASSERT_EQ(system.on_init(mock_hardware_info()), hardware_interface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(system.on_init(mock_parameters()), hardware_interface::CallbackReturn::SUCCESS);
   EXPECT_EQ(system.export_state_interfaces().size(), 12U);
   EXPECT_EQ(system.export_command_interfaces().size(), 12U);
 }
 
 TEST(SystemConfiguration, InvalidParameterReturnsError)
 {
-  auto info = mock_hardware_info();
-  info.hardware_parameters["state_poll_interval_ms"] = "not-a-number";
+  auto params = mock_parameters();
+  params.hardware_info.hardware_parameters["state_poll_interval_ms"] = "not-a-number";
   pi_arm_hardware::PiArmSystem system;
-  EXPECT_EQ(system.on_init(info), hardware_interface::CallbackReturn::ERROR);
+  EXPECT_EQ(system.on_init(params), hardware_interface::CallbackReturn::ERROR);
 }
 
 }  // namespace

@@ -81,6 +81,16 @@ def main():
         )
         assert observer._rpc("task_get", dict(step_id=handle.step_id))["status"] != "SUCCEEDED"
         print("PASS SDK disconnect stop", flush=True)
+        try:
+            with arm.control("stop from another client"):
+                session = arm._session
+                observer.stop()
+                until(lambda: session.get("expired"))
+        except ArmError as error:
+            assert error.run_id == session["run_id"] and error.stop_confirmed, error
+        else:
+            raise AssertionError("external stop was reported as successful control")
+        print("PASS external stop during idle SDK session", flush=True)
         with Arm(args.host, port=args.port) as silent:
             session = silent._accept("session_open", dict(name="heartbeat expiry"))
             step = silent._accept("wait", dict(seconds=30.0, session_id=session["session_id"]))

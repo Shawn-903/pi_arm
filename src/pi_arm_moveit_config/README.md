@@ -7,6 +7,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | [pi_arm.srdf](config/pi_arm.srdf) | 规划组 `pi_arm`，base_link → tool0；三个 passive/mimic 关节、零位 home 和碰撞排除对 |
+| [sensors_3d.yaml](config/sensors_3d.yaml) | 当前跳过环境地图更新器。接入点云或深度相机时，在这里配置对应的 MoveIt 插件和话题 |
 | [kinematics.yaml](config/kinematics.yaml) | IK 求解器及搜索配置 |
 | [joint_limits.yaml](config/joint_limits.yaml) | 规划速度/加速度限制，需与 URDF/执行约束一致 |
 | [ompl_planning.yaml](config/ompl_planning.yaml) | 关节空间规划管线 |

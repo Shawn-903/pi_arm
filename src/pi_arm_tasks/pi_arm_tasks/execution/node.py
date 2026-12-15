@@ -39,6 +39,11 @@ class Adapter:
 
     async def check(self, instance, *, stationary=False):
         state = self.bridge.state_snapshot()
+        self._validate_state(state, instance, stationary=stationary)
+        return state
+
+    @staticmethod
+    def _validate_state(state, instance, *, stationary=False):
         if state is None or state.controller_instance_id != instance:
             raise ExecutionError(3104, "控制器已重启或状态已过期")
         hardware = state.hardware
@@ -63,15 +68,18 @@ class Adapter:
             raise ExecutionError(2001, "六轴运动状态不完整")
         if stationary and state.state != state.READY:
             raise ExecutionError(2001, "控制器尚未就绪")
-        return state
+
+    @staticmethod
+    def _verify_arrival(task, task_id):
+        if not task_id or task.task_id != task_id or task.status != task.SUCCEEDED or task.arrival_state != "reached":
+            raise ExecutionError(3104, "运动任务编号或到位状态与本次任务不符")
 
     async def wait_ready(self, instance, task_id):
         state = await self.check(instance)
-        task = state.task
-        if task.status == task.RUNNING or (task_id and (
-            task.task_id != task_id or task.status != task.SUCCEEDED or task.arrival_state != "reached"
-        )):
-            raise ExecutionError(3104, "等待期间运动任务或到位状态已变化")
+        if task_id:
+            self._verify_arrival(state.task, task_id)
+        elif state.task.status == state.task.RUNNING:
+            raise ExecutionError(3104, "等待期间出现了新的运动任务")
         return state.state == state.READY
 
     async def stop(self):
@@ -141,23 +149,18 @@ class Adapter:
             else "FAILED"
         )
         if status == "SUCCEEDED":
-            if state.task.status != state.task.SUCCEEDED or state.task.arrival_state != "reached":
-                raise ExecutionError(3104, "运动结果与控制器到位状态不一致")
-            if state.hold_error:
-                raise ExecutionError(2001, f"保持异常：{state.hold_error}")
+            self._validate_state(state, instance)
+            self._verify_arrival(state.task, task_id)
         sample = robot_state_payload(state)
         return dict(status=status, code=int(result.code), message=result.message, sample=json_safe(sample))
 
-    async def sample(self):
-        state = self.bridge.state_snapshot()
-        frames = self.bridge.frame_model.feedback(state.hardware if state else None)
-        if (
-            not frames["valid"]
-            or state is None or state.state != state.READY or state.hold_error
-            or state.task.status != state.task.SUCCEEDED
-            or state.task.arrival_state != "reached"
-        ):
-            raise ExecutionError(2001, "采样时反馈或到位核验无效")
+    async def sample(self, instance, task_id):
+        # 在同一帧上核对归属和测量值，避免把较新的任务记到本轮测点。
+        state = await self.check(instance, stationary=True)
+        self._verify_arrival(state.task, task_id)
+        frames = self.bridge.frame_model.feedback(state.hardware)
+        if not frames["valid"]:
+            raise ExecutionError(2001, "采样时末端反馈无效")
         payload = robot_state_payload(state)
         target, current = payload["task"]["target_joint_angles_deg"], payload["current_joint_angles"]
         return dict(

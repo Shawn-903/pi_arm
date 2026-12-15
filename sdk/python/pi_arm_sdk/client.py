@@ -270,13 +270,13 @@ class Arm:
     def _heartbeats(self):
         while not self._closed.wait(0.5):
             session = self._session
-            if session:
+            if session and not session.get("expired"):
                 try:
                     self._rpc("session_heartbeat", dict(session_id=session["session_id"]), timeout_s=1.2)
                 except ArmError as error:
                     if error.code == 3101:
-                        if self._session is session:
-                            self._session = None
+                        # 保留本次运行编号，退出 control 时向调用者报告实际终态。
+                        session["expired"] = True
                     else:
                         self._socket.close()
                 except Exception:
@@ -317,13 +317,32 @@ class Arm:
             raise
         else:
             if self._session is session:
-                result = self._rpc("session_close", dict(session_id=session["session_id"]), timeout_s=20.0)
-                if result.get("status") != "SUCCEEDED":
-                    raise ArmError(result.get("code") or 3106, result.get("message") or "控制会话异常结束",
-                                   run_id=session["run_id"], stop_confirmed=result.get("stop_confirmed"))
+                self._finish_control(session)
         finally:
             if self._session is session:
                 self._session = None
+
+    def _finish_control(self, session):
+        run_id = session["run_id"]
+        try:
+            result = self._rpc("session_close", dict(session_id=session["session_id"]), timeout_s=20.0)
+        except FutureTimeout:
+            confirmed = self._stop_after_error(run_id)
+            raise MotionTimeout(3107, "关闭控制会话超时，已请求停止本次运行",
+                                run_id=run_id, stop_confirmed=confirmed) from None
+        except ArmError as error:
+            if error.code != 3101:
+                raise
+            # 网页停止或保持异常可能先于脚本退出，以该会话的记录为准。
+            try:
+                result = self._rpc("run_get", dict(run_id=run_id))["run"]
+            except (ArmError, FutureTimeout):
+                raise ArmError(3101, "控制会话已结束，无法核对运行记录", run_id=run_id) from error
+        if result.get("run_id") != run_id:
+            raise ArmError(3104, "返回的运行编号与控制会话不符", run_id=run_id)
+        if result.get("status") != "SUCCEEDED":
+            raise ArmError(result.get("code") or 3106, result.get("message") or "控制会话异常结束",
+                           run_id=run_id, stop_confirmed=result.get("stop_confirmed"))
 
     def _ready(self):
         session = self._session

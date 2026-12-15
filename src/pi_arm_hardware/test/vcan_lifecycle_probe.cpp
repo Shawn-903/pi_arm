@@ -41,7 +41,9 @@ void run(const char * urdf_path)
   std::ifstream input(urdf_path);
   std::stringstream xml;
   xml << input.rdbuf();
-  const auto info = hardware_interface::parse_control_resources_from_urdf(xml.str()).at(0);
+  hardware_interface::HardwareComponentInterfaceParams params;
+  params.hardware_info = hardware_interface::parse_control_resources_from_urdf(xml.str()).at(0);
+  const auto & info = params.hardware_info;
   if (info.hardware_parameters.at("backend") != "real" ||
     info.hardware_parameters.at("can_interface") != "vcan0")
   {
@@ -49,7 +51,7 @@ void run(const char * urdf_path)
   }
   pi_arm_hardware::PiArmSystem system;
   const rclcpp_lifecycle::State state;
-  require_success(system.on_init(info));
+  require_success(system.on_init(params));
   require_success(system.on_configure(state));
   require_success(system.on_activate(state));
   for (int i = 0; i < 8; ++i) {

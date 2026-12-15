@@ -477,7 +477,7 @@ class Engine:
             raise ExecutionError(3101, "运行已停止")
         if step.get("capture") and run.doc.get("program_kind") == "ab":
             captured = time.monotonic() - run.started
-            sample = await self.adapter.sample()
+            sample = await self.adapter.sample(run.doc["controller_instance_id"], run.arrived_task)
             sample.update(
                 cycle=step.get("cycle"),
                 task_id=run.arrived_task,

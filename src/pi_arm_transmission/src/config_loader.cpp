@@ -45,7 +45,7 @@ T require_value(const YAML::Node & parent, const char * const key)
 }
 
 template<typename T>
-T optional_value(const YAML::Node & parent, const char * const key, const T default_value)
+T optional_value(const YAML::Node & parent, const char * const key, const T & default_value)
 {
   const auto value = parent[key];
   if (!value) {

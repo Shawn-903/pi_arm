@@ -25,7 +25,7 @@ struct Axis6Residual
 class CableKinematics
 {
 public:
-  explicit CableKinematics(CableKinematicsParameters parameters);
+  explicit CableKinematics(const CableKinematicsParameters & parameters);
 
   const CableKinematicsParameters & parameters() const noexcept {return parameters_;}
 

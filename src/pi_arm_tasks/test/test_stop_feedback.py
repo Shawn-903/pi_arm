@@ -56,3 +56,33 @@ def test_stop_preserves_hardware_rejection():
     with pytest.raises(ProtocolError, match="CAN 6: missing A4 hold ACK"):
         asyncio.run(arm.stop())
     assert arm.bridge.state_snapshot.call_count == 1
+
+
+def arrived():
+    state = sample(20)
+    state.state = state.READY
+    state.task.task_id = 7
+    state.task.status = state.task.SUCCEEDED
+    state.task.arrival_state = "reached"
+    state.hardware.control_permitted = True
+    state.hardware.moving = [False] * 6
+    state.hardware.fresh = [True] * 6
+    return state
+
+
+def test_ab_sampling_requires_same_controller_and_target():
+    state = arrived()
+    with pytest.raises(node.ExecutionError, match="控制器已重启"):
+        asyncio.run(adapter(state).sample("previous-controller", 7))
+    with pytest.raises(node.ExecutionError, match="运动任务编号"):
+        asyncio.run(adapter(state).sample("controller", 6))
+
+
+def test_completed_action_still_requires_fresh_terminal_feedback():
+    state = arrived()
+    state.hardware.motor_fresh[5] = False
+    arm = adapter(state)
+    response = SimpleNamespace(status=4, result=SimpleNamespace(success=True))
+    arm.bridge.task_results = {7: SimpleNamespace(done=lambda: True, result=lambda: response)}
+    with pytest.raises(node.ExecutionError, match="反馈已过期"):
+        asyncio.run(arm.result(7, "controller"))
