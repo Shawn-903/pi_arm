@@ -78,3 +78,30 @@ def test_nominal_endpoints_and_late_program_step(motion, sign):
     inside = asyncio.run(adapter.resolve("step_move", dict(space="joint", axis=4, delta=-sign)))
     assert inside["params"]["target_angle"] == pytest.approx(sign * 58.5)
     adapter.bridge.send_goal.assert_not_awaited()
+
+
+def test_saved_targets_follow_current_model_without_changing_source(motion):
+    adapter, feedback = motion
+    feedback.calibration_id = "current"
+    joint = dict(id="a", name="A", kind="joint", units="deg", values=[1, 2, 3, 4, 5, 6],
+                 hardware_type="mock", joint_names=adapter.bridge.frame_model.names,
+                 model_id="old-model", calibration_id="old-calibration")
+    pose = dict(joint, id="b", name="B", kind="cartesian", units="mm,deg",
+                values=[100, 200, 500, 0, 0, 0])
+    catalog = {"points": [joint, pose]}
+    adapter.bridge.points = SimpleNamespace(list=lambda: catalog)
+    rows = [dict(type="move", point_id="a"), dict(type="movel", point_id="b")]
+    frozen = asyncio.run(adapter.freeze(rows))
+    sdk = asyncio.run(adapter.resolve("move_to_point", dict(point="A", motion="movej")))
+    assert frozen[0]["params"]["targets"] == sdk["params"]["target"] == joint["values"]
+    assert frozen[1]["params"]["target"] == pose["values"]
+    assert sdk["point_snapshot"]["calibration_id"] == "old-calibration"
+    assert frozen[0]["point_snapshot"]["model_id"] == "old-model"
+    for override in (dict(hardware_type="real"), dict(joint_names=joint["joint_names"][::-1])):
+        with pytest.raises(ValueError):
+            adapter.point("a", {"points": [dict(joint, **override)]})
+    joint["values"][4] = 61
+    with pytest.raises(ValueError, match="J5"):
+        asyncio.run(adapter.freeze(rows))
+    assert frozen[0]["params"]["targets"][4] == 5
+    adapter.bridge.send_goal.assert_not_awaited()

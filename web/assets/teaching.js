@@ -64,8 +64,6 @@
     if (point.units !== units) return `该点位需要使用 ${units} 单位`;
     if (point.hardware_type !== state?.hardware_type)
       return "实机与模拟点位不能混用";
-    if (point.model_id !== state?.base_frames?.model_id)
-      return "模型版本不同，请重新核验并录入";
     if (point.joint_names?.join() !== jointNames.join())
       return "关节顺序不匹配";
     return "";
@@ -163,13 +161,11 @@
         `[data-tab="${point.kind === "joint" ? "multi" : "cartesian"}"]`,
       )
       .click();
-    const changed =
-      point.calibration_id && point.calibration_id !== state?.calibration_id;
-    const message = `已加载「${point.name}」到${point.kind === "joint" ? "六关节" : "笛卡尔"}目标；尚未执行。${changed ? "标定 ID 已变化，请重新核验点位后再执行。" : !point.calibration_id ? "此点位未关联标定，请核验目标。" : "请预览并使用对应运动按钮执行。"}`;
+    const message = `已载入「${point.name}」到${point.kind === "joint" ? "六关节" : "笛卡尔"}目标。可按当前模型预览，尚未执行运动。`;
     $("loadedPointStatus").hidden = false;
     $("loadedPointStatus").textContent = message;
     $("loadedPointStatus").dataset.pointId = point.id;
-    status(message, Boolean(changed));
+    status(message);
   }
   async function request(cmd, params = {}, message = "点位列表已更新") {
     if (busy || !available) return;

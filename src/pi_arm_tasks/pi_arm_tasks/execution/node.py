@@ -164,6 +164,8 @@ class Adapter:
         payload = robot_state_payload(state)
         target, current = payload["task"]["target_joint_angles_deg"], payload["current_joint_angles"]
         return dict(
+            calibration_id=state.hardware.calibration_id,
+            model_id=frames["model_id"],
             joint_angles_deg=current,
             pose_mm_deg=frames["tool"]["position_mm"] + frames["tool"]["rpy_deg"],
             raw_protocol_positions_deg=payload["raw_protocol_positions_deg"],
@@ -180,15 +182,10 @@ class Adapter:
             raise ValueError("点位不存在或名称不唯一")
         point = matches[0]
         check_point_units(point)
-        state = self.bridge.state_snapshot()
-        if (
-            point.get("hardware_type") != self.bridge.hardware_type
-            or point.get("model_id") != self.bridge.frame_model.model_id
-            or point.get("joint_names") != self.bridge.frame_model.names
-        ):
-            raise ValueError("点位的运行模式或机械臂模型不兼容")
-        if state and point.get("calibration_id", "") != state.hardware.calibration_id:
-            raise ValueError("点位参考信息已变化，请重新核对并保存")
+        if point.get("hardware_type") != self.bridge.hardware_type:
+            raise ValueError("实机与模拟点位不能混用")
+        if point.get("joint_names") != self.bridge.frame_model.names:
+            raise ValueError("点位的关节顺序不匹配")
         return point
 
     async def freeze(self, steps):

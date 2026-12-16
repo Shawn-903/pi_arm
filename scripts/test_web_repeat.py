@@ -41,10 +41,11 @@ def main():
                     id=str(i),
                     name="点位 " + str(i),
                     kind="joint",
+                    units="deg",
                     values=[i * 0.2] * 6,
                     hardware_type="mock",
-                    model_id="test",
-                    calibration_id=state["calibration_id"],
+                    model_id="previous-model",
+                    calibration_id="previous-calibration",
                     base_frame="base_link",
                     tool_frame="tool0",
                     joint_names=NAMES,
@@ -78,7 +79,11 @@ def main():
                             run=dict(
                                 state["execution"], snapshot=saved, steps=saved["steps"][0]["steps"] * 5
                             ),
-                            steps=[],
+                            steps=[dict(status="SUCCEEDED", ab_sample=dict(
+                                cycle=1, task_id=7, calibration_id=state["calibration_id"],
+                                joint_angles_deg=[0.2]*6, pose_mm_deg=[0]*6,
+                                sampled_error_joint_angles_deg=[0]*6,
+                                verification_error_joint_angles_deg=[0]*6))],
                         )
                     if req["cmd"] == "execution_stop":
                         state["execution"]["status"] = "CANCELED"
@@ -97,6 +102,10 @@ def main():
                 "s=>{window.fake=s;window.tick=setInterval(()=>handleMessage(fake),100);handleMessage(s)}",
                 state,
             )
+            page.locator('[data-view-target="points"]').click()
+            page.locator('[data-point-id="1"] [data-point-action="load"]').click()
+            assert float(page.locator("#multiJoint1").input_value()) == 0.2
+            assert "status-error" not in page.locator("#pointStatus").get_attribute("class")
             page.locator('[data-view-target="points"]').click()
             page.locator('#repeatTools > summary').click()
             page.wait_for_function('document.getElementById("repeatStartPoint").options.length===3')
@@ -120,6 +129,13 @@ def main():
             assert not any(r["cmd"] in ("move", "movel", "motor_move") for r in sent)
             page.evaluate("s=>{window.fake=s;handleMessage(s)}", state)
             assert page.locator("#repeatStart").is_disabled()
+            page.evaluate("window.PiArmPrograms.download = content => {window.exported = content}")
+            page.locator("#repeatCsv").click()
+            assert state["calibration_id"] in page.evaluate("window.exported")
+            page.locator("#repeatExport").click()
+            report = json.loads(page.evaluate("window.exported"))
+            assert report["calibration_id"] == state["calibration_id"]
+            assert report["config"]["start"]["calibration_id"] == "previous-calibration"
             before = len([r for r in sent if r["cmd"] in ("stop_motion", "execution_stop")])
             page.locator("#disconnectBtn").click()
             assert len([r for r in sent if r["cmd"] in ("stop_motion", "execution_stop")]) == before

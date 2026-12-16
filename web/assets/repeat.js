@@ -173,6 +173,9 @@
   function download(csv) {
     if (!report) return;
     const data = samples();
+    // 早期记录只在运动步骤的反馈中保存本次运行的标定 ID。
+    const calibrationId = data[0]?.calibration_id ??
+      report.steps?.find(step => step.sample?.calibration_id)?.sample.calibration_id ?? '';
     const result = {
       schema_version: 2,
       run_id: runId,
@@ -186,7 +189,7 @@
       finished_at: report.run.finished_at,
       samples: data,
       hardware_type: report.run.snapshot.ab_config.start.hardware_type,
-      calibration_id: report.run.snapshot.ab_config.start.calibration_id,
+      calibration_id: calibrationId,
       timing: {
         source: 'server_monotonic',
         unit: 'seconds',
@@ -209,7 +212,7 @@
           length: 6
         }, (_, i) => `verification_error_J${i+1}_deg`)
       ];
-      const rows = data.map(s => [s.cycle, s.captured_at, s.task_id, result.calibration_id, s
+      const rows = data.map(s => [s.cycle, s.captured_at, s.task_id, s.calibration_id ?? calibrationId, s
         .cycle_duration_s, s.target_interval_s, s.arrival_interval_s, s.target_arrived_at, s
         .target_arrived_elapsed_s, s.captured_elapsed_s, ...s.joint_angles_deg, ...s.pose_mm_deg, ...s
         .sampled_error_joint_angles_deg, ...s.verification_error_joint_angles_deg
