@@ -372,7 +372,7 @@ MotionArmResult MockBackend::set_motion_armed(
   }
   if (armed && (!std::isfinite(max_output_velocity) ||
     (max_output_velocity != 0.0 && (max_output_velocity < 0.002908882086657216 ||
-    max_output_velocity > 0.17453292519943295)))) {
+    max_output_velocity > kMaxOutputSpeedRadS)))) {
     return {false, false, "invalid output speed limit"};
   }
   if (armed) {

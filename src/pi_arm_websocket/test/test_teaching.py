@@ -110,7 +110,10 @@ def test_disabled_readonly_capture_and_disk_round_trip(model,tmp_path):
 
 def test_queries_are_available_without_control(model,tmp_path):
     b=Bridge(model,tmp_path/'points.json')
-    assert call(b,'get_info')['protocol_version']==1
+    info = call(b, 'get_info')
+    assert info['protocol_version'] == 1
+    assert info['motion_parameters']['max_joint_speed_deg_s'] == 20
+    assert info['motion_parameters']['max_output_speed_deg_s'] == 20
     assert call(b,'get_state')['robot_state']=='DISABLED'
 
 

@@ -197,7 +197,7 @@ def test_output_targets_keep_model_output_coordinates_until_manager_inverse():
     assert result['output_speed_limit'] == pytest.approx(3)
 
 
-@pytest.mark.parametrize('speed', [0, -.1, .1, 10.001, float('inf'), float('nan')])
+@pytest.mark.parametrize('speed', [0, -.1, .1, 20.001, float('inf'), float('nan')])
 def test_invalid_output_speed_never_submits_goal(speed):
     bridge = _CommandBridge()
     with pytest.raises(ProtocolError):
@@ -223,7 +223,7 @@ def test_axis_test_requires_dedicated_commissioning_mode():
         )))
 
 
-@pytest.mark.parametrize('speed', [None, 3.0, 10.0, 10.001])
+@pytest.mark.parametrize('speed', [None, 3.0, 10.0, 20.0, 20.001])
 @pytest.mark.parametrize('command,params,key,attribute', [
     ('motor_move', {'joint_id':1,'target_angle':1}, 'max_speed', 'max_velocity'),
     ('move', {'targets':[0]*6}, 'max_speed', 'max_velocity'),
@@ -237,12 +237,12 @@ def test_angular_speed_defaults_and_boundary(command, params, key, attribute, sp
     params = dict(params)
     if speed is not None: params[key] = speed
     request = parse_request(json.dumps({'cmd':command,'params':params}))
-    if speed is not None and speed > 10:
+    if speed is not None and speed > 20:
         with pytest.raises(ProtocolError): asyncio.run(CommandGateway(bridge).dispatch(request))
         assert not bridge.goals
     else:
         asyncio.run(CommandGateway(bridge).dispatch(request))
-        default = 5 if key == 'angular_vel' else 10
+        default = 10 if key == 'angular_vel' else 20
         goal = bridge.goals[0][1]
         assert getattr(goal, attribute) == pytest.approx(math.radians(default if speed is None else speed))
-        assert goal.max_output_velocity == pytest.approx(math.radians(params.get("output_speed_limit", 10)))
+        assert goal.max_output_velocity == pytest.approx(math.radians(params.get("output_speed_limit", 20)))

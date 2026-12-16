@@ -111,8 +111,10 @@ def main():
                     page.screenshot(path=str(args.screenshots/f'teaching-{width}.png'),full_page=True)
             for name in [' joint',' feedback',' cart',' model']:
                 card(name).locator('[data-point-action="delete"]').click()
+                page.locator('#acceptAction').click()
                 page.wait_for_function('n=>![...document.querySelectorAll(".point-card strong")].some(x=>x.textContent===n)',arg=prefix+name)
             page.locator('[data-view-target="workbench"]').click()
+            page.locator('#connectionToggle').click()
             page.locator('#disconnectBtn').click()
             page.wait_for_function('connectionState==="closed"')
             assert page.locator('#baseFrameBody td').first.inner_text()=='--'

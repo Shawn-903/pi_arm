@@ -32,11 +32,13 @@ def main():
         page.locator('#teachTab-drag').click()
         button=page.locator('#dragTeachingBtn')
         assert button.is_enabled()
-        page.once('dialog',lambda d:d.dismiss())
         button.click()
+        assert page.locator('#inlineConfirm').is_visible()
+        assert page.locator('#globalStop').is_enabled()
+        page.locator('#declineAction').click()
         assert not sent
-        page.once('dialog',lambda d:d.accept())
         button.click()
+        page.locator('#acceptAction').click()
         page.wait_for_function('pending.size===0')
         assert [(x['cmd'],x['params']) for x in sent]==[('set_teaching',{'enabled':True})]
         state.update(teaching_active=True,control_permitted=False,robot_state='DISABLED',motor_enabled=[True]*6)

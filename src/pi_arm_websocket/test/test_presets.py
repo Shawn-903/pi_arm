@@ -150,7 +150,7 @@ def test_unapproved_file_keeps_target_visible_but_disabled(tmp_path):
 
 
 @pytest.mark.parametrize('preset', ['packing', 'zero'])
-@pytest.mark.parametrize('speed', [0.5, 5.0, 10.0])
+@pytest.mark.parametrize('speed', [0.5, 5.0, 10.0, 20.0])
 def test_preset_speed_is_adjustable_without_changing_target(presets, preset, speed):
     b = Bridge(presets)
     reply = dispatch(b, preset, max_speed=speed, output_speed_limit=10)
@@ -159,7 +159,7 @@ def test_preset_speed_is_adjustable_without_changing_target(presets, preset, spe
     assert reply['joint_speed_deg_s'] == speed
 
 
-@pytest.mark.parametrize('speed', [0, -1, 10.001, float('nan'), float('inf')])
+@pytest.mark.parametrize('speed', [0, -1, 20.001, float('nan'), float('inf')])
 def test_invalid_preset_speed_never_sends_motion(presets, speed):
     b = Bridge(presets)
     with pytest.raises(ProtocolError): dispatch(b, 'zero', max_speed=speed)

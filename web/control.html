@@ -7,25 +7,19 @@
     <title>
       Pi Arm · 机械臂示教
     </title>
-    <link href="assets/console.css?v=20261216-model-color" rel="stylesheet"/>
-    <link href="assets/pendant.css?v=20261125-header-actions" rel="stylesheet"/>
+    <link href="assets/console.css?v=workbench-20261216a" rel="stylesheet"/>
+    <link href="assets/pendant.css?v=cable-profile-20261217a" rel="stylesheet"/>
   </head>
   <body data-role="operator" data-view="workbench">
     <a class="skip-link" href="#viewContent">
       跳至操作区
     </a>
     <aside aria-label="工作台导航" class="sidebar">
-      <a aria-label="Pi Arm 工作台" class="brand" href="control.html">
-        <span class="brand-mark">
-          π
-        </span>
-        <span>
-          Pi Arm
-          <small>
-            ROBOT CONTROL
-          </small>
-        </span>
-      </a>
+      <button aria-label="FlexAI Robotics Lab，返回机械臂示教" class="brand" id="homeLink">
+        <svg aria-hidden="true" viewBox="158 242 1130 494">
+          <image href="assets/flexai-logo-primary.png" width="1536" height="1024"/>
+        </svg>
+      </button>
       <nav class="nav-list">
         <button aria-current="page" class="nav-item active" data-view-target="workbench">
           <span class="nav-icon">
@@ -70,20 +64,15 @@
         </button>
       </nav>
       <div class="sidebar-bottom">
-        <span class="sidebar-dot">
-        </span>
-        六自由度 · 绳索传动
-        <small>
-          ROS 2 Jazzy / Pi Arm R1
-        </small>
-        <div class="version-note">
-          Pi Arm V0.61
-        </div>
+        <button id="settingsOpen" aria-controls="connectSettings" aria-expanded="false"><span data-icon="settings"></span>连接与设置</button>
+        <div class="rail-version">Pi Arm V0.7 <span>6 AXIS</span></div>
       </div>
     </aside>
     <div class="workspace">
+      <div class="command-dock">
       <header class="topbar">
         <div class="header-state" id="headerState">
+          <button id="connectionToggle" title="连接与设置" aria-label="连接与设置" aria-controls="connectSettings" aria-expanded="true" data-icon="network"></button>
           <span aria-hidden="true" class="state-light">
           </span>
           <strong id="consoleMode" title="运行环境">
@@ -101,18 +90,17 @@
             机械臂示教
           </h1>
         </div>
+        <span id="activeModel" hidden></span>
         <div class="header-actions">
-          <label class="role-picker">
-            界面视图
-            <select aria-label="界面视图" id="viewRole">
-              <option value="operator">
-                使用者
-              </option>
-              <option value="developer">
-                开发者
-              </option>
-            </select>
-          </label>
+        <div aria-label="整臂控制" class="power-actions" id="powerActions">
+          <button class="btn-primary" data-cmd="enable_motor" data-motor-id="0">
+            使能
+          </button>
+          <button class="btn-red" data-cmd="disable_motor" data-motor-id="0">
+            失能
+          </button>
+        </div>
+
           <div aria-label="预设姿态运动" class="header-presets" role="group">
             <button aria-label="运动到打包位姿" class="btn-secondary" data-preset="packing" disabled type="button">到打包位姿</button>
             <button aria-label="运动到零位" class="btn-secondary" data-preset="zero" disabled type="button">到零位</button>
@@ -126,7 +114,7 @@
         </div>
       </header>
       <div id="stopWarning" class="notice error" role="alert" hidden></div>
-      <section aria-label="连接与控制状态" class="connection-card">
+      <section aria-label="连接与控制状态" class="connection-card" id="connectSettings">
         <fieldset>
           <legend>
             连接
@@ -150,14 +138,17 @@
             </span>
           </div>
         </fieldset>
-        <div aria-label="整臂控制" class="power-actions" id="powerActions">
-          <button class="btn-primary" data-cmd="enable_motor" data-motor-id="0">
-            使能
-          </button>
-          <button class="btn-red" data-cmd="disable_motor" data-motor-id="0">
-            失能
-          </button>
-        </div>
+          <label class="role-picker">
+            界面视图
+            <select aria-label="界面视图" id="viewRole">
+              <option value="operator">
+                使用者
+              </option>
+              <option value="developer">
+                开发者
+              </option>
+            </select>
+          </label>
       </section>
       <div class="notice" id="operatorNotice" role="status">
         <span class="notice-icon">
@@ -169,6 +160,11 @@
         <button class="text-button" id="inspectNotice">
           查看诊断 ↗
         </button>
+      </div>
+      <div id="actionNotice" role="alert" hidden><span></span><button id="clearAction" aria-label="关闭提示">关闭</button></div>
+      <div id="inlineConfirm" role="group" aria-label="操作确认" hidden>
+        <span role="alert"></span><button id="declineAction">取消</button><button id="acceptAction" class="btn-red">确认</button>
+      </div>
       </div>
       <main id="viewContent" tabindex="-1">
         <div class="workspace-grid pendant-workspace">
@@ -203,7 +199,7 @@
                     </legend>
                     <label>
                       输出轴限速（°/s）
-                      <input id="outputSpeedLimit" max="10" min="0.16666666666666666" step="any" type="number" value="10"/>
+                      <input id="outputSpeedLimit" max="20" min="0.16666666666666666" step="any" type="number" value="20"/>
                     </label>
                     <div class="tabs">
                       <div class="tab-head" role="tablist">
@@ -241,7 +237,7 @@
                               <label for="multiSpeed">
                                 关节速度(°/s)
                               </label>
-                              <input id="multiSpeed" max="10" min="0.01" step="any" type="number" value="10"/>
+                              <input id="multiSpeed" max="20" min="0.01" step="any" type="number" value="20"/>
                             </div>
                           </div>
                         </fieldset>
@@ -326,7 +322,7 @@
                               <label for="endSpeed">
                                 末端速度(mm/s)
                               </label>
-                              <input id="endSpeed" step="any" type="number" value="5"/>
+                              <input id="endSpeed" max="200" step="any" type="number" value="10"/>
                             </div>
                             <div class="joint-row">
                               <label for="lineAccel">
@@ -338,7 +334,7 @@
                               <label for="angularSpeed">
                                 角速度(°/s)
                               </label>
-                              <input id="angularSpeed" max="10" min="0.001" step="any" type="number" value="5"/>
+                              <input id="angularSpeed" max="20" min="0.001" step="any" type="number" value="10"/>
                             </div>
                             <div class="joint-row">
                               <label for="angularAccel">
@@ -387,7 +383,7 @@
                         运动参数说明
                       </summary>
                       <p>
-                        输出轴限速默认 10°/s，适用于目标运动、步进、打包和回零。修改后对下一次运动生效。
+                        输出轴限速默认 20°/s，适用于目标运动、步进、打包和回零。修改后对下一次运动生效。
                       </p>
                       <p>
                         起点允许反馈容差，运动目标必须在标准限位内。若起点超出标准范围，起始过渡及未选轴的保持目标会取最近合法边界；笛卡尔直线从该合法起点规划。
@@ -425,10 +421,10 @@
                       </legend>
                       <label>
                         打包 / 零位关节速度（°/s）
-                        <input id="presetSpeed" max="10" min="0.01" step="any" type="number" value="10"/>
+                        <input id="presetSpeed" max="20" min="0.01" step="any" type="number" value="20"/>
                       </label>
                       <p>
-                        打包姿态是机械零位。零位的六个关节角均为 0°。顶部按钮共用此处的关节速度和“编辑目标”中的输出轴限速，默认均为 10°/s。
+                        打包姿态是机械零位。零位的六个关节角均为 0°。顶部按钮共用此处的关节速度和“编辑目标”中的输出轴限速，默认均为 20°/s。
                       </p>
                       <div class="endpoint-row">
                         <button class="btn-primary" data-preset="packing" disabled="" id="movePackingPose">
@@ -506,6 +502,14 @@
                         居中
                       </button>
                     </div>
+                    <label class="cable-mode" title="J1 至 J6 绳路示意，基座舱内仅显示 J1。分色用于区分关节，不能反映实际张力。">
+                      绳索
+                      <select id="viewerCables" aria-label="绳索显示">
+                        <option value="steel">钢色</option>
+                        <option value="axis">分色</option>
+                        <option value="off">隐藏</option>
+                      </select>
+                    </label>
                     <div class="viewer-toggles">
                       <label>
                         <input checked="" id="viewerAxes" type="checkbox"/>
@@ -518,6 +522,11 @@
                     </div>
                   </div>
                   <div class="viewer-stage" id="viewerStage">
+                    <div class="view-tools">
+                      <button id="showTrace" aria-pressed="false" title="根据关节反馈计算末端轨迹"><span data-icon="trace"></span>轨迹</button>
+                      <button id="clearTrace" hidden>清除轨迹</button>
+                      <button id="expandModel" aria-pressed="false" title="展开视图" aria-label="展开视图" data-icon="expand"></button>
+                    </div>
                     <div aria-label="拖动旋转，滚轮缩放，右键平移；点击连杆选择关节" id="viewerCanvas">
                     </div>
                     <div class="viewer-stamp">
@@ -538,7 +547,8 @@
                       <span class="legend-target">
                         目标预览
                       </span>
-                      <span>
+                      <div class="cable-key" id="viewerCableKey" hidden></div>
+                      <span id="viewerAxisKey">
                         X 红 / Y 绿 / Z 蓝 · 路径橙色
                       </span>
                     </div>
@@ -650,7 +660,7 @@
                       模型 tool0：--
                     </span>
                     <span>
-                      反馈蓝色 · 目标青绿 · 路径橙色
+                      选中蓝色 · 目标青绿 · 路径橙色
                     </span>
                   </div>
                   <fieldset class="pose-feedback">
@@ -708,9 +718,7 @@
                   <span>
                     6 AXES
                   </span>
-                  <button class="text-button" id="openPoints">
-                    保存为点位 ↗
-                  </button>
+
                 </div>
               </section>
             </section>
@@ -747,7 +755,7 @@
                   <div class="point-list" id="pointList">
                   </div>
                 </fieldset>
-                <fieldset class="point-entry">
+                <div id="pointSidebar"><fieldset class="point-entry">
                   <legend>
                     录入点位
                   </legend>
@@ -791,7 +799,7 @@
                   <p id="pointStatus" role="status">
                     连接后加载点位库
                   </p>
-                </fieldset>
+                </fieldset></div>
               </div>
               <details class="panel-fold" id="repeatTools">
                 <summary>
@@ -828,15 +836,15 @@
                     </label>
                     <label>
                       关节 / 姿态速度（°/s）
-                      <input id="repeatSpeed" max="10" min="0.01" step="any" type="number" value="10"/>
+                      <input id="repeatSpeed" max="20" min="0.01" step="any" type="number" value="20"/>
                     </label>
                     <label>
                       输出轴速度上限（°/s）
-                      <input id="repeatOutputSpeed" max="10" min="0.16666666666666666" step="any" type="number" value="10"/>
+                      <input id="repeatOutputSpeed" max="20" min="0.16666666666666666" step="any" type="number" value="20"/>
                     </label>
                     <label hidden="" id="repeatLinearLabel">
                       直线速度（mm/s）
-                      <input id="repeatLinearSpeed" max="100" min="0.01" step="any" type="number" value="5"/>
+                      <input id="repeatLinearSpeed" max="200" min="0.01" step="any" type="number" value="10"/>
                     </label>
                   </div>
                   <p id="repeatSelection">
@@ -1276,7 +1284,7 @@
                   电机测试完成仅表示协议角到达目标，不代表实物关节到位；当前关节角来自绳索模型反解，并非独立关节传感器。若电机转动而关节未动，请停止点动并记录机械止挡、松绳或其他现场现象。放宽软件限位不能消除机械止挡。
                 </p>
                 <p>
-                  电机测试和关节测试的速度默认值和上限均为 10°/s。
+                  电机测试和关节测试的速度默认值和上限均为 20°/s。
                   电机测试每步默认 5°，最多 5°。各输出轴距本次服务首次测试起点最多
                   ±30°。关节测试单步最多 0.5°，各输出轴单步最多 0.5°、距同一起点最多
                   ±2°。连接丢失或心跳超过 0.8s 时请求 0x81
@@ -1300,7 +1308,7 @@
                   </label>
                   <label>
                     输出轴速度(°/s)
-                    <input id="motorTestSpeed" max="10" min="0.05" step="any" type="number" value="10"/>
+                    <input id="motorTestSpeed" max="20" min="0.05" step="any" type="number" value="20"/>
                   </label>
                   <button data-axis-test="motor" data-sign="-1">
                     电机 − 步进
@@ -1323,7 +1331,7 @@
                   </label>
                   <label>
                     速度(°/s)
-                    <input id="jointTestSpeed" max="10" min="0.05" step="any" type="number" value="10"/>
+                    <input id="jointTestSpeed" max="20" min="0.05" step="any" type="number" value="20"/>
                   </label>
                   <button data-axis-test="joint" data-sign="-1">
                     关节 − 步进
@@ -1364,7 +1372,16 @@
             </section>
           </div>
           <aside aria-label="实时反馈" class="telemetry task-tray">
-            <section class="task-card card">
+            <div class="arrival-line">
+              <span class="arrival-mark" data-icon="activity"></span>
+              <strong id="arrivalBrief">等待连接</strong><span id="arrivalValue"></span>
+              <span id="arrivalTime"></span>
+              <button class="text-button" id="openPoints">
+                    保存为点位 ↗
+                  </button>
+              <button id="taskToggle" class="text-button" aria-expanded="false" aria-controls="taskInfo">任务详情</button>
+            </div>
+            <section class="task-card card" id="taskInfo" hidden>
               <div class="section-heading">
                 <h2>
                   最近运动任务
@@ -1406,23 +1423,26 @@
     </div>
     <script src="vendor/viewer-libs.js">
     </script>
-    <script src="assets/viewer.js?v=20261216-total">
+    <script src="assets/cables.js?v=cables-20261217d"></script>
+    <script src="assets/viewer.js?v=cables-20261217c">
     </script>
-    <script src="assets/console.js?v=20261216-model-color">
+    <script src="assets/workspace.js?v=cable-profile-20261217a"></script>
+    <script src="assets/console.js?v=workbench-20261216a">
     </script>
-    <script src="assets/diagnostics.js?v=V0.60">
+    <script src="assets/diagnostics.js?v=diagnostics-20261217a">
     </script>
-    <script src="assets/control.js?v=20261216-speed10">
+    <script src="assets/control.js?v=speed-20261217a">
     </script>
-    <script src="assets/interactive.js?v=V0.60">
+    <script src="assets/interactive.js?v=workbench-20261216a">
     </script>
-    <script src="assets/programs.js?v=20261216-speed10">
+    <script src="assets/history.js?v=workbench-20261216a"></script>
+    <script src="assets/programs.js?v=speed-20261217a">
     </script>
-    <script src="assets/repeat.js?v=20261216-total">
+    <script src="assets/repeat.js?v=workbench-20261216a">
     </script>
-    <script src="assets/teaching.js?v=20261216-points">
+    <script src="assets/teaching.js?v=workbench-20261216a">
     </script>
-    <script src="assets/pendant.js?v=20261216-speed10">
+    <script src="assets/pendant.js?v=speed-20261217a">
     </script>
   </body>
 </html>

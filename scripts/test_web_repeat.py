@@ -124,6 +124,8 @@ def main():
                 "wait",
             ]
             assert repeat["steps"][0]["point_id"] == "0" and repeat["steps"][2]["point_id"] == "1"
+            for leg in (0, 2):
+                assert repeat["steps"][leg]["params"] == dict(max_speed=20, output_speed_limit=20)
             assert repeat["steps"][3]["capture"] is True
             assert starts[0]["params"]["request_id"]
             assert not any(r["cmd"] in ("move", "movel", "motor_move") for r in sent)
@@ -137,6 +139,7 @@ def main():
             assert report["calibration_id"] == state["calibration_id"]
             assert report["config"]["start"]["calibration_id"] == "previous-calibration"
             before = len([r for r in sent if r["cmd"] in ("stop_motion", "execution_stop")])
+            page.locator('#connectionToggle').click()
             page.locator("#disconnectBtn").click()
             assert len([r for r in sent if r["cmd"] in ("stop_motion", "execution_stop")]) == before
             assert not errors, errors

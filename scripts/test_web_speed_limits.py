@@ -50,14 +50,22 @@ def main():
             page.locator('#teachTab-target').click()
             page.locator('#targetUtilities > summary').click()
             ids = ['outputSpeedLimit', 'multiSpeed', 'presetSpeed', 'repeatSpeed', 'repeatOutputSpeed',
-                   'motorTestSpeed', 'jointTestSpeed', *[f'speed{i}' for i in range(1, 7)]]
-            for name in ('angularSpeed', 'endSpeed', 'repeatLinearSpeed'):
-                assert page.locator('#'+name).input_value() == '5', name
-            for name in ids:
+                   'motorTestSpeed', 'jointTestSpeed', 'jogSpeed', 'jogOutput', *[f'speed{i}' for i in range(1, 7)]]
+            fields = [(name, 20, 20) for name in ids] + [
+                ('angularSpeed', 10, 20), ('endSpeed', 10, 200), ('repeatLinearSpeed', 10, 200)]
+            for name, default, maximum in fields:
                 control = page.locator('#'+name)
-                assert control.input_value() == control.get_attribute('max') == '10', name
+                assert control.input_value() == str(default), name
+                assert control.get_attribute('max') == str(maximum), name
+                assert control.evaluate('''input => {
+                    const copy = input.cloneNode();
+                    copy.value = input.max;
+                    if (!copy.checkValidity()) return false;
+                    copy.value = Number(input.max) + .001;
+                    return copy.validity.rangeOverflow;
+                }'''), name
             for name, speed, limit, area in [
-                ('packing', 10, 10, '.header-presets'), ('zero', 10, 10, '.header-presets'),
+                ('packing', 20, 20, '.header-presets'), ('zero', 20, 20, '.header-presets'),
                 ('packing', 4, 7, '#presetPosePanel'), ('zero', 4, 7, '.header-presets'),
             ]:
                 if area == '#presetPosePanel':
@@ -70,22 +78,32 @@ def main():
                 assert isinstance(params.pop('request_id'), str)
                 assert params == dict(preset=name, max_speed=speed, output_speed_limit=limit)
             before = len(sent)
-            page.locator('#presetSpeed').fill('10.001')
+            page.locator('#presetSpeed').fill('20.001')
             page.locator('#moveZeroPose').click()
             assert len(sent) == before
             page.locator('#presetSpeed').fill('5')
-            page.locator('#outputSpeedLimit').fill('10.001')
+            page.locator('#outputSpeedLimit').fill('20.001')
             page.locator('.header-presets [data-preset="zero"]').click()
             assert len(sent) == before
             page.evaluate("fake.preset_poses.packing.available=false;handleMessage(fake)")
             assert all(b.is_disabled() for b in page.locator('[data-preset="packing"]').all())
             assert all(b.is_enabled() for b in page.locator('[data-preset="zero"]').all())
+            page.locator('[data-view-target="programs"]').click()
+            for kind, expected in [
+                ('move', [[20, '20'], [20, '20']]),
+                ('movej', [[20, '20'], [5, ''], [20, '20']]),
+                ('movel', [[20, '200'], [20, ''], [4, '20'], [5, ''], [20, '20']]),
+            ]:
+                page.locator(f'[data-program-add="{kind}"]').click()
+                values = page.locator('#programInspector .program-params input').evaluate_all(
+                    'inputs => inputs.map(i => [i.valueAsNumber, i.max])')
+                assert values == expected, (kind, values)
             assert not errors, errors
             browser.close()
     finally:
         server.shutdown()
         server.server_close()
-    print('PASS joint and output defaults 10/10, adjustable packing/zero payload, over-limit rejection; no robot commands')
+    print('PASS joint and output defaults 20/20, adjustable packing/zero payload, over-limit rejection; no robot commands')
 
 
 if __name__ == '__main__':

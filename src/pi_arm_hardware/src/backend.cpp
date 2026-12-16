@@ -92,7 +92,7 @@ RealBackend::~RealBackend()
 
 void RealBackend::configure()
 {
-  j2_history_ = {};
+  motion_history_ = {};
   for (auto & detector : motor_motion_detectors_) {detector.reset();}
   for (auto & detector : joint_motion_detectors_) {detector.reset();}
   pi_arm_can::DriverConfig driver_config;
@@ -149,7 +149,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       for (auto & detector : motor_motion_detectors_) {detector.reset();}
       for (auto & detector : joint_motion_detectors_) {detector.reset();}
       position_initialized_ = false;
-      j2_history_ = {};
+      motion_history_ = {};
       last_read_generation_ = generation;
     }
     const auto snapshot = driver_->snapshot();
@@ -263,12 +263,15 @@ bool RealBackend::read(HardwareSample & sample) noexcept
 
     const bool all_angles_valid =
       std::all_of(angle_valid.begin(), angle_valid.end(), [](const bool value) {return value;});
-    if (!motor_fresh[1] || !sample.connected || !sample.calibrated) {j2_history_ = {};}
-    if (motor_fresh[1] && sample.connected && sample.calibrated) {
-      j2_history_ = CableMotion(kinematics_, j2_.get(), j2_history_).observed(
-        model_output_positions[1]);
+    const bool history_ready = motor_fresh[1] && sample.connected && sample.calibrated;
+    if (!history_ready) {motion_history_ = {};}
+    if (history_ready && (!kinematics_.parameters().has_backlash() ||
+      (all_angles_valid && motor_fresh[2] && motor_fresh[3] && motor_fresh[4])))
+    {
+      motion_history_ = CableMotion(kinematics_, j2_.get(), motion_history_).observed(
+        model_output_positions);
     }
-    const CableMotion motion(kinematics_, j2_.get(), j2_history_);
+    const CableMotion motion(kinematics_, j2_.get(), motion_history_);
     if (calibration_.valid && all_angles_valid) {
       auto status = kinematics_.check_output_feedback_limits(
         model_output_positions, config_.joint_feedback_tolerances_rad);
@@ -741,7 +744,7 @@ MotionArmResult RealBackend::set_motion_armed(
   const double speed_limit = max_output_velocity == 0.0 ? kMaxOutputSpeedRadS : max_output_velocity;
   if (!std::isfinite(speed_limit) || speed_limit < 0.002908882086657216 ||
     speed_limit > kMaxOutputSpeedRadS) {
-    return {false, false, "output speed limit must be finite and within 1/6..10 deg/s"};
+    return {false, false, "output speed limit must be finite and within 1/6..20 deg/s"};
   }
   if (motion_write_gate_.armed()) {
     return {false, true, "motion lease already armed"};
@@ -914,7 +917,7 @@ bool RealBackend::write(
     }
 
     pi_arm_transmission::Vector6 output_positions{};
-    const CableMotion motion(kinematics_, j2_.get(), j2_history_);
+    const CableMotion motion(kinematics_, j2_.get(), motion_history_);
     auto status = motion.joint_to_output_position(joint_positions, output_positions);
     if (!status) {
       return reject_sample(std::string("轨迹绳索位置换算失败：") +

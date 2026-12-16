@@ -164,6 +164,7 @@ def main():
         assert not page.evaluate('PiArmViewer.snapshot().previewVisible')
         assert page.evaluate('PiArmViewer.snapshot().pathPointCount') == 0
         page.locator('#releaseExecute').check()
+        page.locator('#connectionToggle').click()
         page.locator('#disconnectBtn').click()
         assert not page.locator('#releaseExecute').is_checked()
         assert page.locator('#jointSlider1').is_disabled()

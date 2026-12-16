@@ -87,7 +87,7 @@ python -m playwright install chromium
 | [test_web_diagnostics.py](test_web_diagnostics.py) | 故障展示和诊断导出 |
 | [test_web_drag_teaching.py](test_web_drag_teaching.py) | 示教按钮、请求及保持状态 |
 | [test_web_preview_races.py](test_web_preview_races.py) | 迟到预览、手势取消与竞争 |
-| [test_web_speed_limits.py](test_web_speed_limits.py) | 关节速度和输出轴限速默认 10°/s，检查自定义速度与超限拒绝 |
+| [test_web_speed_limits.py](test_web_speed_limits.py) | 关节速度和输出轴限速默认 20°/s，检查自定义速度、直线和姿态速度、新建程序参数与超限拒绝 |
 | [test_web_repeat.py](test_web_repeat.py) | A/B 循环、五轮试跑、单调时钟周期统计（排除首轮/中止半轮）、到位等待、异常中止、导出和布局 |
 | [test_web_repeat_loading.py](test_web_repeat_loading.py) | 旧脚本缓存复现、升级后的点位下拉同步 |
 | [test_web_viewer.py](test_web_viewer.py) | 独立矩阵 FK、mimic、模型资源、显示降级；默认离线，`--mock-url` 另加 mock 只读对照 |
@@ -180,7 +180,7 @@ sudo ip link delete vcan_motion
 | [test_normal_motion_vcan.py](test_normal_motion_vcan.py) | 普通 real Backend 绑定 vcan0、模拟器、匹配的虚拟标定，等 JTC active；默认 WS 8766 |
 | [test_web_axis.py](test_web_axis.py) | commissioning vcan0、HTTP 8001/WS 8766；`--stall` 配合 `--freeze-motion` |
 
-`test_web_axis.py` 核验电机测试速度默认 10°/s，以及请求和导出记录中的实际速度。普通场景检查到达目标后的 0x81 停止确认；`--stall` 场景检查持续心跳、操作员停止保持和断线停止保持。
+`test_web_axis.py` 核验电机测试速度默认 20°/s，以及请求和导出记录中的实际速度。普通场景检查到达目标后的 0x81 停止确认；`--stall` 场景检查持续心跳、操作员停止保持和断线停止保持。
 
 两个场景分别启动干净的 commissioning 服务和模拟器，再运行下面对应的命令。普通场景使用默认模拟器，停滞场景使用 `vcan_motor_emulator.py vcan0 --freeze-motion`；冻结运动只阻止编码器位置跟随目标，仍返回正确的 A4 应答。
 

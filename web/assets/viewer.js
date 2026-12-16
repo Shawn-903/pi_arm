@@ -27,6 +27,8 @@
     lastValidTime = "";
   const meshes = [],
     jointButtons = [];
+  let trace, axisArrow, spin, fit, tracking = false, context = '';
+  const trail = [];
   let externalPreview = null,
     pathLine = null;
   const RAD = Math.PI / 180;
@@ -34,6 +36,64 @@
   const six = (v) => Array.isArray(v) && v.length === 6 && v.every(finite);
   const libs = window.PiArm3DLibs;
   const T = libs?.THREE;
+  const cableLayers = new Map();
+  const cableMode = $("viewerCables");
+
+  // Keep display geometry out of URDF traversal, framing and joint picking.
+  function syncCables(model, changed = false) {
+    const layer = cableLayers.get(model);
+    if (!layer) return;
+    try {
+      const visible = model.visible && cableMode.value !== "off";
+      if (visible && (changed || !layer.group.visible)) layer.update();
+      layer.setMode(visible ? cableMode.value : "off");
+    } catch (error) {
+      hideCables(error);
+    }
+  }
+
+  function hideCables(error) {
+    for (const layer of cableLayers.values()) scene.remove(layer.group);
+    cableLayers.clear();
+    cableMode.disabled = true;
+    cableMode.value = "off";
+    cableMode.title = "绳索示意不可用";
+    $("viewerCableKey").hidden = true;
+    $("viewerAxisKey").hidden = false;
+    console.warn("绳索示意不可用", error);
+  }
+
+  function initCables() {
+    if (!cableMode) return;
+    try {
+      const {create, colors} = window.PiArmCables;
+      for (const model of [robot, ghost]) {
+        const layer = create(T, model, model === ghost);
+        layer.group.visible = false;
+        scene.add(layer.group);
+        cableLayers.set(model, layer);
+      }
+      const key = $("viewerCableKey");
+      key.append("绳路示意");
+      for (const [axis, color] of Object.entries(colors)) {
+        const item = document.createElement("b");
+        item.style.setProperty("--cable", color);
+        item.textContent = "J" + axis;
+        key.appendChild(item);
+      }
+      const change = () => {
+        key.hidden = cableMode.value !== "axis";
+        $("viewerAxisKey").hidden = !key.hidden;
+        syncCables(robot);
+        syncCables(ghost);
+        requestRender();
+      };
+      cableMode.addEventListener("change", change);
+      change();
+    } catch (error) {
+      hideCables(error);
+    }
+  }
 
   function requestRender() {
     if (renderPending || !renderer || failed || !onScreen || document.hidden)
@@ -87,6 +147,7 @@
     );
     model.setJointValues(values);
     model.updateMatrixWorld(true);
+    syncCables(model, true);
   }
 
   function axisForLink(linkName) {
@@ -132,7 +193,7 @@
           lastAngles[i] * RAD > lim.upper + 1e-8)
       );
     });
-    const bodyColor = valid ? 0x397de2 : 0xa6b0bd;
+    const bodyColor = valid ? 0x93a4b9 : 0xb0bdcc;
     for (const mesh of meshes) {
       const i = mesh.userData.axis;
       mesh.material.color.setHex(
@@ -140,7 +201,7 @@
           ? 0xd85c5c
           : i >= 0 && warnings[i]
             ? 0xda9a38
-            : bodyColor,
+            : i >= 0 && i === selected ? 0x1974eb : bodyColor,
       );
     }
     jointButtons.forEach((button, i) => {
@@ -151,7 +212,14 @@
         ? lastAngles[i].toFixed(2) + "°"
         : "--";
     });
+    axisArrow.visible = spin.visible = selected >= 0;
     if (selected >= 0) {
+      const joint = robot.joints[manifest.joint_names[selected]];
+      const direction = joint.axis.clone().transformDirection(joint.matrixWorld);
+      joint.getWorldPosition(axisArrow.position);
+      axisArrow.setDirection(direction);
+      spin.position.copy(axisArrow.position);
+      spin.quaternion.setFromUnitVectors(new T.Vector3(0,0,1), direction);
       $("viewerSelection").textContent =
         `J${selected + 1} · ${manifest.joint_names[selected]} · ` +
         (valid ? `${lastAngles[selected].toFixed(2)}°` : "等待有效反馈") +
@@ -171,6 +239,7 @@
 
   function selectJoint(i) {
     selected = i;
+    document.querySelectorAll('.axis-select').forEach((b,j)=>b.classList.toggle('selected',j===i));
     $("viewerLocate").disabled = i < 0;
     paint();
   }
@@ -227,6 +296,7 @@
       previewKey = key;
       ghost.visible = Boolean(target);
       if (target) applyAngles(ghost, target);
+      else syncCables(ghost);
       requestRender();
     }
     $("viewerPreviewStatus").textContent = message;
@@ -240,6 +310,7 @@
     const angles = orderedAngles(state);
     const freshAxes = state?.joint_fresh;
     // Both stream freshness and per-axis freshness matter; motion permission is separate.
+    const hadFeedback = valid;
     valid = Boolean(
       options.fresh &&
         state?.state_available !== false &&
@@ -261,6 +332,7 @@
       lastAngles = angles;
       lastValidTime = new Date().toLocaleTimeString();
     }
+    if (!hadFeedback && valid) fit?.(activeView);
     card.dataset.state = valid ? "live" : lastAngles ? "stale" : "reference";
     const error = state?.kinematics_error;
     const fault = Boolean(
@@ -293,6 +365,20 @@
       : `${reason}。${lastAngles ? "保留姿态已标灰，不能作为当前位置。" : "当前只显示零位几何参考。"}`;
     const p = new T.Vector3();
     robot.links[manifest.tip].getWorldPosition(p);
+    const key = [state?.controller_instance_id,state?.calibration_id,state?.hardware_type].join('/');
+    if (context !== key || !valid && trail.length) resetTrace();
+    context = key;
+    if (tracking && valid && (!trail.length || trail.at(-1).distanceTo(p) > 0.00025)) {
+      trail.push(p);
+      if (trail.length > 1500) trail.shift();
+      if (trail.length>1) {
+        const coords = trace.geometry.attributes.position;
+        trail.forEach((v,i)=>coords.setXYZ(i,v.x,v.y,v.z));
+        coords.needsUpdate = true;
+        trace.geometry.setDrawRange(0,trail.length);
+        requestRender();
+      }
+    }
     $("viewerTcp").textContent = valid
       ? `模型 tool0 / mm：X ${(p.x * 1000).toFixed(1)} · Y ${(p.y * 1000).toFixed(1)} · Z ${(p.z * 1000).toFixed(1)}`
       : "模型 tool0：--（非实时）";
@@ -300,6 +386,11 @@
     updatePreview();
   }
 
+  function resetTrace() {
+    trail.length = 0;
+    trace?.geometry.setDrawRange(0,0);
+    requestRender();
+  }
   function setView(view) {
     if (!["workbench", "commissioning"].includes(view)) return;
     $(
@@ -329,6 +420,9 @@
       })),
       pathPointCount: pathLine?.geometry.attributes.position.count || 0,
       angles: lastAngles?.slice(),
+      cableMode: cableLayers.size ? cableMode.value : null,
+      cablesVisible: Boolean(cableLayers.get(robot)?.group.visible),
+      previewCablesVisible: Boolean(cableLayers.get(ghost)?.group.visible),
       previewVisible: Boolean(ghost?.visible),
       previewTargetAngles: externalPreview?.target?.slice() || null,
       joints: Object.fromEntries(
@@ -436,7 +530,7 @@
       throw new Error("请使用支持 WebGL2 和 gzip 解压的现代浏览器");
     renderer = new T.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
-    renderer.setClearColor(0xedf2f7);
+    renderer.setClearColor(0xeff4fa);
     renderer.outputColorSpace = T.SRGBColorSpace;
     renderer.domElement.tabIndex = 0;
     renderer.domElement.setAttribute(
@@ -467,7 +561,31 @@
     grid = new T.GridHelper(2.4, 24, 0xa7b9ce, 0xd0dce8);
     grid.rotation.x = Math.PI / 2;
     grid.position.z = -0.002;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.68;
     scene.add(grid);
+    const path = new T.BufferGeometry();
+    path.setAttribute('position', new T.BufferAttribute(new Float32Array(4500),3));
+    path.setDrawRange(0,0);
+    trace = new T.Line(path,new T.LineBasicMaterial({color:0x5363c4,depthTest:false}));
+    trace.frustumCulled = false;
+    trace.renderOrder = 3;
+    scene.add(trace);
+    $('showTrace').onclick = () => {
+      tracking = !tracking;
+      $('showTrace').setAttribute('aria-pressed',String(tracking));
+      $('clearTrace').hidden = !tracking;
+      if (!tracking) resetTrace();
+    };
+    $('clearTrace').onclick = resetTrace;
+    axisArrow = new T.ArrowHelper(new T.Vector3(0,0,1), new T.Vector3(),0.15,0x155ce5,0.024,0.013);
+    spin = new T.Group();
+    const arc = new T.Mesh(new T.TorusGeometry(.059,.002,8,48,Math.PI*1.5),
+      new T.MeshBasicMaterial({color:0x155ce5,depthTest:false}));
+    const tip = new T.ArrowHelper(new T.Vector3(1,0,0),new T.Vector3(0,-.059,0),.019,0x155ce5,.017,.012);
+    spin.add(arc,tip);
+    axisArrow.visible = spin.visible = false;
+    scene.add(axisArrow,spin);
     const base = new URL("model/", location.href).href;
     const fetchChecked = async (url, options = {}) => {
       const response = await fetch(url, {
@@ -520,6 +638,16 @@
       throw new Error("模型缺少必要关节或坐标系");
     // URDF Loader clamps by default. Live feedback must retain tolerance excursions.
     Object.values(robot.joints).forEach((j) => (j.ignoreLimits = true));
+    // This export has the 8-sheave stack on the forearm side of the elbow.
+    // Turn just its visual about the midpoint of the two parallel axles.
+    // A corrected mesh or an already offset visual needs no workaround.
+    const elbow = robot.links.link_03?.children.find((obj) => obj.isURDFVisual);
+    if (elbow?.position.x === 0 && manifest.meshes.some(
+      (m) => m.url === "meshes/link_03-28852f45693236bd.stl.gz",
+    )) {
+      elbow.position.x = robot.joints.joint_04.position.x;
+      elbow.rotateZ(Math.PI);
+    }
     applyAngles(robot, [0, 0, 0, 0, 0, 0]);
     ghost = robot.clone();
     Object.values(ghost.joints).forEach((j) => (j.ignoreLimits = true));
@@ -551,6 +679,7 @@
       obj.renderOrder = 1;
     });
     scene.add(robot, ghost);
+    initCables();
     function addFrame(link, label, length) {
       const axes = new T.AxesHelper(length);
       axes.material.depthTest = false;
@@ -579,26 +708,40 @@
     addFrame(robot.links[manifest.root], "base_link", 0.13);
     addFrame(robot.links[manifest.tip], "tool0", 0.095);
 
+    fit = view;
     function view(name) {
       activeView = name;
-      const bounds = new T.Box3().setFromObject(robot);
-      if (ghost.visible) bounds.union(new T.Box3().setFromObject(ghost));
-      const center = bounds.getCenter(new T.Vector3());
-      const size = bounds.getSize(new T.Vector3()).length();
-      const aspect =
-        $("viewerCanvas").clientWidth /
-        Math.max(1, $("viewerCanvas").clientHeight);
-      const fov = Math.min(
-        camera.fov * RAD,
-        2 * Math.atan(Math.tan((camera.fov * RAD) / 2) * aspect),
-      );
-      const distance = Math.max(0.7, (size / (2 * Math.sin(fov / 2))) * 1.1);
+      // 仅用可见连杆定框，辅助坐标轴和文字不会挤占模型空间。
+      const corners = [];
+      const include = mesh => {
+        if (!mesh.isMesh) return;
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        const {min,max} = mesh.geometry.boundingBox;
+        for (const x of [min.x,max.x]) for (const y of [min.y,max.y]) for (const z of [min.z,max.z])
+          corners.push(new T.Vector3(x,y,z).applyMatrix4(mesh.matrixWorld));
+      };
+      robot.updateMatrixWorld(true);
+      meshes.forEach(include);
+      if (ghost.visible) {ghost.updateMatrixWorld(true);ghost.traverse(include);}
+      const center = new T.Box3().setFromPoints(corners).getCenter(new T.Vector3());
+      const host = $('viewerCanvas');
+      const aspect = host.clientWidth / Math.max(1,host.clientHeight) || 1;
       const direction = {
         iso: [1.3, -1.8, 1.0],
         front: [0, -1, 0],
         side: [1, 0, 0],
         top: [0, -0.001, 1],
       }[name];
+      const look = new T.Vector3(...direction).normalize();
+      const right = new T.Vector3().crossVectors(camera.up,look).normalize();
+      const up = new T.Vector3().crossVectors(look,right);
+      const tan = Math.tan(camera.fov * RAD / 2);
+      let distance = .53;
+      for (const corner of corners) {
+        const delta = corner.sub(center);
+        const span = Math.max(Math.abs(delta.dot(right))/aspect,Math.abs(delta.dot(up)));
+        distance = Math.max(distance,delta.dot(look)+span/(tan*.79));
+      }
       controls.target.copy(center);
       camera.position
         .copy(center)

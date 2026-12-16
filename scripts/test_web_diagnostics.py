@@ -44,7 +44,9 @@ def main():
         page.goto((Path(__file__).resolve().parents[1] / "web/control.html").as_uri())
         page.locator("#connectBtn").click()
         page.wait_for_function('lastState?.robot_state === "FAULT"')
+        page.locator('#connectionToggle').click()
         page.locator('#viewRole').select_option('developer')
+        page.locator('#connectionToggle').click()
         page.locator('[data-view-target="diagnostics"]').click()
         summary = page.locator("#diagnosticSummary").inner_text()
         assert "只读排查" in summary and "OUTPUT_POSITION_LIMIT" in summary

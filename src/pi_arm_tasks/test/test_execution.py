@@ -410,6 +410,25 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_speed_ceilings_and_saved_values(self):
+        for kind, params, fields in [
+            ("move", dict(targets=[0]*6, max_speed=20), ["max_speed"]),
+            ("movej", dict(target=[0]*6, vel=20, acc=5), ["vel"]),
+            ("movel", dict(target=[0]*6, linear_vel=200, linear_acc=200, angular_vel=20, angular_acc=20),
+             ["linear_vel", "angular_vel"]),
+        ]:
+            params["output_speed_limit"] = 20
+            for field in fields + ["output_speed_limit"]:
+                with self.subTest(kind=kind, field=field):
+                    def plan(value):
+                        row = dict(type=kind, params={**params, field: value})
+                        return validate_program(dict(schema_version=2, name="test", steps=[row]))[0]["params"]
+
+                    self.assertEqual(plan(params[field]), params)
+                    self.assertEqual(plan(10)[field], 10)
+                    with self.assertRaises(ValueError):
+                        plan(params[field] + 0.001)
+
     def test_single_level_bounded_repeat(self):
         result = validate_program(
             dict(name="test", steps=[dict(type="repeat", count=3, steps=[dict(type="wait", seconds=0)])])

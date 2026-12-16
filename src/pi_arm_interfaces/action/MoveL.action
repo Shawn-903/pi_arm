@@ -4,7 +4,7 @@ float64 max_linear_velocity
 float64 max_linear_acceleration
 float64 max_angular_velocity
 float64 max_angular_acceleration
-# Output-shaft speed ceiling, rad/s; zero selects 10 deg/s.
+# Output-shaft speed ceiling, rad/s; zero selects 20 deg/s.
 float64 max_output_velocity
 ---
 bool success

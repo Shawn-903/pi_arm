@@ -276,7 +276,7 @@ LoadedCableKinematics load_cable_kinematics_with_limits(const std::string & path
   reject_unknown_keys(
     root,
     {"model_version", "angle_unit", "length_unit", "axes", "output_limits", "validation",
-      "output_directions", "swap_wrist_channels"},
+      "output_directions", "swap_wrist_channels", "backlash"},
     "cable_kinematics");
   const int model_version = require_value<int>(root, "model_version");
   if (model_version != 3 && model_version != 4) {
@@ -390,6 +390,45 @@ LoadedCableKinematics load_cable_kinematics_with_limits(const std::string & path
     }
   }
 
+  if (root["backlash"]) {
+    const auto cfg = require_map(root, "backlash");
+    reject_unknown_keys(cfg, {"fade_deg", "shoulder_fade_start_deg", "shoulder_fade_end_deg",
+      "J3", "J4", "J5"}, "backlash");
+    const double rad = std::acos(-1.0) / 180.0;
+    const double fade = require_value<double>(cfg, "fade_deg") * rad;
+    const double start = require_value<double>(cfg, "shoulder_fade_start_deg") * rad;
+    const double end = require_value<double>(cfg, "shoulder_fade_end_deg") * rad;
+    if (!(fade > 0 && fade < std::acos(-1.0) && start >= 0 && end > start && end <= 100.7 * rad)) {
+      throw std::invalid_argument("invalid backlash fade interval");
+    }
+    const CableKinematics base(parameters);
+    Matrix6 jac{};
+    base.jacobian({}, jac);
+    for (std::size_t i = 0; i < parameters.backlash.size(); ++i) {
+      auto & band = parameters.backlash[i];
+      const auto key = "J" + std::to_string(i + 3);
+      const auto axis = require_map(cfg, key.c_str());
+      reject_unknown_keys(axis, {"half_gap_output_rad", "lower_deg", "upper_deg"}, key);
+      const double gap = require_value<double>(axis, "half_gap_output_rad");
+      const double lo = require_value<double>(axis, "lower_deg") * rad;
+      const double hi = require_value<double>(axis, "upper_deg") * rad;
+      if (!(gap > 0 && lo < hi && lo - fade > -std::acos(-1.0) && hi + fade < std::acos(-1.0))) {
+        throw std::invalid_argument("invalid backlash interval for " + key);
+      }
+      const auto m = parameters.swap_wrist_channels && i > 0 ? 5 - i : i + 2;
+      const auto self = [&](double q) {
+          return jac[m][i + 2] * (i == 0 ? q : 2.0 * std::sin(q / 2.0));
+        };
+      const double width = std::min(std::abs(self(lo) - self(lo - fade)),
+          std::abs(self(hi + fade) - self(hi)));
+      // 退坡斜率小于 1，保证换向过程中输出到关节的映射严格单调。
+      if (!(gap < 0.5 * width && gap / (end - start) < 0.5)) {
+        throw std::invalid_argument("backlash fade too steep for " + key);
+      }
+      band = {m, jac[m][1], gap, std::min(self(lo), self(hi)) - width,
+        std::max(self(lo), self(hi)) + width, gap / width, end, gap / (end - start)};
+    }
+  }
   const CableKinematics validated(parameters);
   return {validated.parameters(), theoretical};
 }

@@ -87,14 +87,15 @@ class CommandGateway:
         if command in ('get_info', 'get_state'):
             from .state_payload import robot_state_payload, json_safe
             if command == 'get_info':
-                return dict(protocol_version=1, version='5.9', hardware_type=self.bridge.hardware_type,
+                return dict(protocol_version=1, version='0.7', hardware_type=self.bridge.hardware_type,
                             read_only=self.bridge.read_only, commissioning=self.bridge.commissioning,
                             features=['points'] if self.bridge.read_only or self.bridge.commissioning else
                             ['sessions', 'programs', 'steps', 'task_cancel', 'points', 'history'],
                             units=dict(joints='deg', position='mm', orientation='deg'),
                             model=self.bridge.frame_model.metadata(),
                             motion_parameters=dict(angular_acceleration_independent=False,
-                                                   max_joint_speed_deg_s=10, max_output_speed_deg_s=10))
+                                                   max_joint_speed_deg_s=MAX_ANGULAR_SPEED_DEG_S,
+                                                   max_output_speed_deg_s=MAX_ANGULAR_SPEED_DEG_S))
             state = self.bridge.state_snapshot()
             return json_safe(dict(robot_state_payload(state), hardware_type=self.bridge.hardware_type,
                                   base_frames=self.bridge.frame_model.feedback(state.hardware if state else None),

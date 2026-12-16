@@ -38,8 +38,8 @@ def main():
         assert '100.700' in page.locator('#packingPoseStatus').inner_text()
         page.locator('#target2').fill('12')  # Named pose must not use editable joint targets.
         previous = page.evaluate('lastState.task.task_id')
-        assert page.locator('#presetSpeed').input_value() == '10'
-        assert page.locator('#outputSpeedLimit').input_value() == '10'
+        assert page.locator('#presetSpeed').input_value() == '20'
+        assert page.locator('#outputSpeedLimit').input_value() == '20'
         page.locator('#teachTab-step').click()
         packing_button.click()
         page.wait_for_function('id => lastState.task.task_id > id && lastState.task.status === 1', arg=previous)
@@ -65,13 +65,14 @@ def main():
         steps = [r['data'] for r in responses if r['code'] == 0
                  and r['data'].get('request_params', {}).get('preset')]
         assert [(s['request_params']['preset'], s['params']['targets'], s['params']['max_speed'])
-                for s in steps] == [('packing', packed, 10), ('packing', packed, 10), ('zero', [0]*6, 5)]
+                for s in steps] == [('packing', packed, 20), ('packing', packed, 20), ('zero', [0]*6, 5)]
         assert len({s['request_id'] for s in steps}) == 3
         assert page.evaluate('''() => {
             lastStateAt = Date.now() - 2000; refreshControlGate();
             return [...document.querySelectorAll('[data-preset]')].every(b => b.disabled)
                 && !document.getElementById('globalStop').disabled;
         }''')
+        page.locator('#connectionToggle').click()
         page.locator('#disconnectBtn').click()
         page.wait_for_function('connectionState === "closed"')
         assert all(b.is_disabled() for b in page.locator('[data-preset]').all())

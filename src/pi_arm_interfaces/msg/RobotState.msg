@@ -12,3 +12,7 @@ pi_arm_interfaces/HardwareState hardware
 pi_arm_interfaces/TaskState task
 # A latched deviation during this session's hold. The completed task stays immutable.
 string hold_error
+# Loaded by this controller. Empty name means the profile is unavailable.
+string cable_model_name
+bool j2_compensation_enabled
+bool backlash_compensation_enabled

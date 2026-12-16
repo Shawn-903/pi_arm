@@ -5,7 +5,8 @@ import sys
 
 from pi_arm_websocket.joint_angles import program_archive
 from pi_arm_websocket.motion_limits import (
-    DEFAULT_ANGULAR_SPEED_DEG_S, MOVEL_LIMITS, check_movel_parameter, check_trajectory_duration,
+    DEFAULT_ANGULAR_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S, MOVEL_LIMITS,
+    check_movel_parameter, check_trajectory_duration,
 )
 
 MOTIONS = {
@@ -50,8 +51,8 @@ def validate_motion(command, params):
         for field in fields:
             number(params.get(field), field, positive=True)
         for field in ("max_speed", "vel", "angular_vel"):
-            if field in params and params[field] > 10:
-                raise ValueError("关节和角速度上限为 10 度/秒")
+            if field in params and params[field] > MAX_ANGULAR_SPEED_DEG_S:
+                raise ValueError(f"关节和角速度上限为 {MAX_ANGULAR_SPEED_DEG_S:g} 度/秒")
         if command == "movel":
             for field in MOVEL_LIMITS:
                 check_movel_parameter(field, params[field])
@@ -84,8 +85,9 @@ def validate_motion(command, params):
         if type(params.get("joint_id")) is not int or not 1 <= params["joint_id"] <= 6:
             raise ValueError("joint_id 应为 1–6")
         number(params.get("target_angle"), "目标角")
-        if number(params.get("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S), "速度", positive=True) > 10:
-            raise ValueError("关节和角速度上限为 10 度/秒")
+        speed = number(params.get("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S), "速度", positive=True)
+        if speed > MAX_ANGULAR_SPEED_DEG_S:
+            raise ValueError(f"关节和角速度上限为 {MAX_ANGULAR_SPEED_DEG_S:g} 度/秒")
     elif command == "move_preset":
         if params.get("preset") not in ("packing", "zero"):
             raise ValueError("预设姿态无效")
@@ -93,9 +95,9 @@ def validate_motion(command, params):
         raise ValueError("不支持的运动方式")
     if (
         "output_speed_limit" in params
-        and not 1 / 6 <= number(params["output_speed_limit"], "输出轴限速") <= 10
+        and not 1 / 6 <= number(params["output_speed_limit"], "输出轴限速") <= MAX_ANGULAR_SPEED_DEG_S
     ):
-        raise ValueError("输出轴限速范围为 1/6–10 度/秒")
+        raise ValueError(f"输出轴限速范围为 1/6–{MAX_ANGULAR_SPEED_DEG_S:g} 度/秒")
 
 
 def validate_program(document):

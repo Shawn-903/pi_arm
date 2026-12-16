@@ -20,7 +20,7 @@ ROS 2 公共接口定义包。硬件、manager、任务包和网关通过这里�
 | [MoveJs](action/MoveJs.action) | `/pi_arm/movejs` | 带时间的六关节轨迹 |
 | [MoveL](action/MoveL.action) | `/pi_arm/movel` | base_link 下 tool0 目标，Pilz LIN |
 
-调用动作后，从反馈取得任务号，通过终态和到位核验结果判断完成情况。`max_output_velocity=0` 选择默认 10°/s，非零使用 rad/s。关节顺序见 [源码索引](../README.md)。
+调用动作后，从反馈取得任务号，通过终态和到位核验结果判断完成情况。`max_output_velocity=0` 选择默认 20°/s，非零使用 rad/s。关节顺序见 [源码索引](../README.md)。
 
 四种运动 Goal 均有 `control_token`。持有控制会话时须使用匹配的令牌；没有控制会话时可留空。manager 对每个 Goal 检查令牌和有效期。任务编号应与 RobotState 的 `controller_instance_id` 一起核对，避免重启后混淆任务。
 

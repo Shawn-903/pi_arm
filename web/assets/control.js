@@ -82,6 +82,8 @@ function log(message, payload) {
   const time = new Date().toLocaleTimeString();
   const suffix = payload === undefined ? "" : ` ${JSON.stringify(payload)}`;
   console.info(`[${time}] ${message}${suffix}`);
+  if (/参数错误|连接失败|连接错误|地址必须|运动被拒绝|请求响应超时/.test(message))
+    window.PiArmWorkspace.warn([message, payload?.message].filter(Boolean).join(" · "));
   const entry = document.createElement("div");
   entry.textContent = `[${time}] ${message}${suffix}`;
   if (/失败|拒绝|错误|超时/.test(message)) entry.className = "status-error";
@@ -102,9 +104,15 @@ function createRequestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
+const runStarts = new Set(["program_start", "step_move"]);
+const queued = (commands) => [...pending.values()].some(item => commands.has(item.cmd));
 function refreshControlGate() {
   const connected = connectionState === "connected";
-  const fresh = connected && lastState && Date.now() - lastStateAt < 1500;
+  const fresh = Boolean(connected && lastState && lastState.state_available !== false &&
+    Date.now() - lastStateAt < 1500);
+  const stopping = queued(stopCommands) || lastState?.motion_stop_pending || lastState?.motion_stop_failed;
+  const launching = queued(runStarts);
+  const occupied = ['STARTING','RUNNING','PAUSING','PAUSED','STOPPING'].includes(lastState?.execution?.status);
   if (fresh && acceptedRunId === lastState?.execution?.run_id &&
       ['SUCCEEDED', 'CANCELED', 'FAILED', 'INTERRUPTED'].includes(lastState.execution.status)) acceptedRunId = null;
   if (
@@ -117,6 +125,7 @@ function refreshControlGate() {
     acceptedTaskId = null;
   }
   const motionReady =
+    !launching && !stopping && !lastState?.any_error &&
     !lastState?.commissioning &&
     !lastState?.read_only &&
     !lastState?.teaching_active &&
@@ -125,6 +134,7 @@ function refreshControlGate() {
     acceptedTaskId === null &&
     acceptedRunId === null &&
     fresh &&
+    lastState.motor_fresh?.length === 6 && lastState.motor_fresh.every(Boolean) &&
     lastState.control_permitted === true &&
     lastState.robot_state === "READY" &&
     lastState.task?.status !== 1 &&
@@ -133,10 +143,11 @@ function refreshControlGate() {
         motionCommands.has(item.cmd) ||
         ["preview_motion", "reset_motor", "reboot_motor", "set_teaching"].includes(item.cmd),
     );
-  const occupied = ['STARTING', 'RUNNING', 'PAUSING', 'PAUSED', 'STOPPING'].includes(lastState?.execution?.status);
+
   const permitted = motionReady && !occupied;
   window.PiArmRepeat?.refresh(lastState, { fresh, permitted: motionReady, connectionState });
-  window.PiArmPrograms?.refresh(lastState, { fresh, permitted, connectionState });
+  window.PiArmPrograms?.refresh(lastState, { fresh, permitted, connectionState, stopping, launching,
+    changing: queued(new Set(["execution_pause","execution_resume"])) });
   document
     .querySelectorAll(
       "button[data-cmd], #multiStopBtn, button[data-action='stop']",
@@ -163,7 +174,7 @@ function refreshControlGate() {
   const recoveryPending = [...pending.values()].some((item) =>
     ["reset_motor", "reboot_motor"].includes(item.cmd),
   );
-  const recoveryIdle = !occupied &&
+  const recoveryIdle = !occupied && !launching &&
     fresh &&
     !lastState?.read_only &&
     lastState?.hardware_connected &&
@@ -200,6 +211,12 @@ function refreshControlGate() {
     document.querySelectorAll('[data-cmd="enable_motor"]').forEach((button) => {
       button.disabled = true;
     });
+  const powerBusy = queued(new Set(["enable_motor","disable_motor"]));
+  document.querySelectorAll('[data-cmd="enable_motor"]').forEach(button => {
+    if (!fresh || powerBusy || occupied || launching || stopping ||
+        lastState?.execution?.stop_unconfirmed || lastState?.hold_error ||
+        lastState?.task?.status === 1 || lastState?.axis_test?.active) button.disabled = true;
+  });
   const teachingPending = [...pending.values()].some((item) => item.cmd === "set_teaching");
   const teaching = lastState?.teaching_active === true;
   const teachingButton = document.getElementById("dragTeachingBtn");
@@ -249,10 +266,11 @@ function refreshControlGate() {
     permitted,
     connectionState,
   });
+  window.PiArmWorkspace.refresh(lastState, { fresh, connectionState, permitted, occupied, stopping, launching });
   window.PiArmConsole?.refresh(lastState, {
     fresh,
     permitted,
-    connectionState,
+    connectionState, occupied, stopping, launching,
   });
 }
 
@@ -290,7 +308,7 @@ function refreshPresetPoses(fresh, permitted) {
 function connect() {
   if (
     ws &&
-    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.CLOSING)
   ) {
     return;
   }
@@ -317,12 +335,15 @@ function connect() {
     return;
   }
 
+  const channel = ws;
   ws.addEventListener("open", () => {
+    if (ws !== channel) return;
     setConnectionState("connected");
     log("WebSocket 已连接");
   });
 
   ws.addEventListener("message", (event) => {
+    if (ws !== channel) return;
     try {
       const data = JSON.parse(event.data);
       handleMessage(data);
@@ -332,6 +353,8 @@ function connect() {
   });
 
   ws.addEventListener("close", () => {
+    if (ws !== channel) return;
+    window.PiArmWorkspace.dismiss();
     for (const item of pending.values()) {
       clearTimeout(item.timer);
       if (stopCommands.has(item.cmd)) showStopWarning("连接已断开，请核对机械臂状态");
@@ -349,12 +372,17 @@ function connect() {
   });
 
   ws.addEventListener("error", () => {
+    if (ws !== channel) return;
     setConnectionState("error");
     log("WebSocket 连接错误");
   });
 }
 
 function sendCommand(cmd, params = {}, options = {}) {
+  if (stopCommands.has(cmd)) window.PiArmWorkspace.dismiss();
+  if (motionCommands.has(cmd) && (queued(runStarts) || queued(stopCommands) ||
+      acceptedRunId !== null || lastState?.motion_stop_pending || lastState?.motion_stop_failed ||
+      lastState?.execution?.stop_unconfirmed || lastState?.task?.status === 1)) return false;
   if (window.PiArmPrograms?.occupied && motionCommands.has(cmd)) {
     log("程序或脚本正在控制机械臂，请先停止当前运行");
     return false;
@@ -508,6 +536,9 @@ function handleMessage(data) {
       ? data.data.message || "控制器未确认停止"
       : data.ms;
     if (isStop) showStopWarning(ok ? "" : reason || "停止请求失败");
+    if (!ok && !isStop && (motionCommands.has(item?.cmd) || runStarts.has(item?.cmd) ||
+        ["execution_resume","execution_pause","enable_motor","disable_motor","set_teaching"].includes(item?.cmd)))
+      window.PiArmWorkspace.warn(reason || "请求被拒绝，请检查运行状态");
     if (["reset_motor", "reboot_motor"].includes(item?.cmd)) {
       const text = document.getElementById("recoveryResult");
       text.textContent = ok
@@ -518,7 +549,7 @@ function handleMessage(data) {
       text.className = ok ? "status-ok" : "status-error";
     }
     if (item?.resolve) {
-      if (ok && data.data?.step_id) acceptedRunId = data.data.run_id;
+      if (ok && runStarts.has(item.cmd) && data.data?.run_id) acceptedRunId = data.data.run_id;
       else if (ok && motionCommands.has(item.cmd) && data.data?.task_id !== undefined)
         acceptedTaskId = data.data.task_id;
       if (ok) item.resolve(data.data);
@@ -885,7 +916,7 @@ function buildSingleMotorControls() {
             <div class="control-row">
               <span class="input-pair">
                 <label for="speed${motorId}">速度(°/s)</label>
-                <input id="speed${motorId}" type="number" min="0.01" max="10" step="any" value="10">
+                <input id="speed${motorId}" type="number" min="0.01" max="20" step="any" value="20">
               </span>
               <button class="btn-green" data-cmd="enable_motor" data-motor-id="${motorId}">CAN${motorId} 使能</button>
               <button class="btn-red" data-cmd="disable_motor" data-motor-id="${motorId}">CAN${motorId} 关闭</button>
@@ -956,9 +987,10 @@ function bindTabs() {
 }
 
 function bindCommands() {
-  document.getElementById("dragTeachingBtn").addEventListener("click", () => {
+  document.getElementById("dragTeachingBtn").addEventListener("click", async () => {
     const enabled = lastState?.teaching_active !== true;
-    if (enabled && !window.confirm("进入拖拽示教将释放全部电机力矩。请先用手支撑机械臂，确认后再拖动。")) return;
+    if (enabled && !await window.PiArmWorkspace.confirm("进入拖拽示教将释放全部电机力矩。请确认机械臂已有可靠支撑。", "确认进入示教")) return;
+    if (document.getElementById("dragTeachingBtn").disabled || enabled === Boolean(lastState?.teaching_active)) return;
     window.PiArmInteractive?.cancelActions("切换实机拖拽示教，松手执行已关闭");
     sendCommand("set_teaching", { enabled });
   });
@@ -1192,14 +1224,26 @@ window.PiArmControl = {
   request(cmd, params = {}) {
     return new Promise((resolve, reject) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) { reject(new Error('请先连接机械臂')); return; }
+      if (stopCommands.has(cmd)) window.PiArmWorkspace.dismiss();
+      if (runStarts.has(cmd) && (queued(runStarts) || queued(stopCommands) || acceptedRunId !== null ||
+          acceptedTaskId !== null || window.PiArmPrograms?.occupied || !lastState?.control_permitted ||
+          lastState.robot_state !== 'READY' || lastState.read_only || lastState.commissioning ||
+          lastState.teaching_active || lastState.hold_error || lastState.motion_stop_pending ||
+          lastState.motion_stop_failed || lastState.execution?.stop_unconfirmed ||
+          lastState.task?.status === 1 || Date.now() - lastStateAt >= 1500)) {
+        reject(new Error('请等待控制器就绪后再启动'));
+        return;
+      }
       const id = msgId++;
       const timer = setTimeout(() => {
         pending.delete(id);
+        if (runStarts.has(cmd)) window.PiArmWorkspace.warn("未收到受理结果，请先核对运行记录，避免重复启动。");
         if (stopCommands.has(cmd)) showStopWarning("控制器响应超时，请核对机械臂状态");
         reject(new Error('请求超时，请查询运行状态'));
       }, 22000);
       pending.set(id, { cmd, timer, resolve, reject });
       ws.send(JSON.stringify({ type: 'req', msg_id: id, cmd, params }));
+      if (runStarts.has(cmd) || cmd.startsWith('execution_') || stopCommands.has(cmd)) refreshControlGate();
     });
   },
   repeatMove(cmd, params) {

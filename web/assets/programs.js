@@ -39,7 +39,11 @@
         <button id="programExport">导出 JSON</button>
       </div>
       <div class="program-titlebar"><label>程序<input id="programName" maxlength="80" value="新程序"></label><span id="programStepCount">0 个步骤</span></div>
-      <div class="program-studio">
+      <div class="edit-actions">
+      <button id="undoEdit" disabled>撤销</button><button id="copySteps">复制步骤</button>
+      <button id="deleteSteps">删除选中</button><span id="editSelection">按住 Ctrl 多选同层步骤</span>
+    </div>
+    <div class="program-studio">
         <aside class="instruction-palette" aria-label="添加指令"><h3>指令</h3>
           <button data-program-add="move">＋ 关节直接运动</button><button data-program-add="movej">＋ MoveJ</button>
           <button data-program-add="movel">＋ MoveL</button><button id="programAdd">＋ 等待</button>
@@ -59,11 +63,17 @@
     <div><button id="executionPause" disabled>暂停</button><button id="executionResume" disabled>继续</button>
     <button id="executionStop" class="btn-red">停止</button></div>`;
   $('viewContent').before(execution);
+  const progress = document.createElement('progress');
+  progress.setAttribute('aria-label','已完成步骤');
+  execution.firstChild.append(progress);
+  let lastRun, timing, timePlan;
+  const activeRun = run => Boolean(run?.run_id && !terminal.has(run.status));
+  execution.hidden = true;
   const history = document.createElement('div');
   history.className = 'card history-card';
   history.innerHTML =
     `<div class="history-heading"><h3>运行历史</h3><button id="historyRefresh">刷新记录</button></div>
-    <div class="history-workspace"><div id="historyList" class="program-history"><p>刷新后显示树莓派保存的运行记录。</p></div><pre id="historyDetail">选择一条记录查看步骤、结果和停止确认。</pre></div>`;
+    <div class="history-workspace"><div id="historyList" class="program-history"><p>刷新后显示树莓派保存的运行记录。</p></div><div id="historyDetail">选择一条记录查看步骤、结果和停止确认。</div></div>`;
   document.querySelector('[data-view-panel="records"]').prepend(history);
   const labels = {
     move: '关节直接运动',
@@ -115,6 +125,13 @@
     label.append(input);
     return label;
   }
+  const speedLimits = {
+    max_speed: 20,
+    vel: 20,
+    angular_vel: 20,
+    output_speed_limit: 20,
+    linear_vel: 200
+  };
   const newRow = type => type === 'wait' ? {
     type,
     seconds: 1
@@ -126,20 +143,20 @@
     type,
     params: type === 'move' ? {
       targets: [0, 0, 0, 0, 0, 0],
-      max_speed: 10,
-      output_speed_limit: 10
+      max_speed: speedLimits.max_speed,
+      output_speed_limit: speedLimits.output_speed_limit
     } : type === 'movej' ? {
       target: [0, 0, 0, 0, 0, 0],
-      vel: 10,
+      vel: speedLimits.vel,
       acc: 5,
-      output_speed_limit: 10
+      output_speed_limit: speedLimits.output_speed_limit
     } : {
       target: [0, 0, 300, 0, 0, 0],
-      linear_vel: 10,
+      linear_vel: 20,
       linear_acc: 20,
-      angular_vel: 2,
+      angular_vel: 4,
       angular_acc: 5,
-      output_speed_limit: 10
+      output_speed_limit: speedLimits.output_speed_limit
     }
   };
 
@@ -150,7 +167,67 @@
     return b;
   }
 
-  let selectedRow = null;
+  let selectedRow = null, drag = null;
+  const chosen = new Set(), undo = [];
+  let saved = JSON.stringify(program), baseline = structuredClone(program);
+  const dirty = () => JSON.stringify(program) !== saved;
+  const discard = () => !dirty() || window.PiArmWorkspace.confirm('编辑区尚未保存，确定放弃修改？','放弃修改');
+  function resetEditor(doc, imported = false) {
+    program = doc;
+    revision = doc.revision || 0;
+    selectedRow = doc.steps[0];
+    chosen.clear();
+    undo.length = 0;
+    saved = imported ? '' : JSON.stringify(doc);
+    baseline = structuredClone(doc);
+    render();
+  }
+  function saveUndo() {
+    if (JSON.stringify(program) !== JSON.stringify(baseline)) {
+      undo.push(baseline);
+      if (undo.length > 60) undo.shift();
+      baseline = structuredClone(program);
+    }
+    $('undoEdit').disabled = !undo.length;
+  }
+  function selection() {
+    const entry = locate(selectedRow);
+    return entry ? entry.list.filter(r => chosen.size ? chosen.has(r) : r === selectedRow) : [];
+  }
+  $('undoEdit').onclick = () => {
+    if (!undo.length) return;
+    program = undo.pop();
+    baseline = structuredClone(program);
+    chosen.clear();
+    render();
+  };
+  $('copySteps').onclick = () => {
+    const rows = selection();
+    if (!rows.length) return;
+    const copies = structuredClone(rows);
+    const {list,index} = locate(rows.at(-1));
+    list.splice(index+1,0,...copies);
+    chosen.clear();
+    copies.forEach(row=>chosen.add(row));
+    selectedRow = copies[0];
+    render();
+  };
+  $('deleteSteps').onclick = () => {
+    const rows = selection();
+    if (!rows.length) return;
+    const {list,index} = locate(rows[0]);
+    rows.forEach(row=>list.splice(list.indexOf(row),1));
+    selectedRow = list[Math.min(index,list.length-1)] || program.steps[0];
+    chosen.clear();
+    render();
+  };
+  document.addEventListener('keydown', event => {
+    if (document.body.dataset.view !== 'programs' || event.target.matches('input,select,textarea')) return;
+    if ((event.ctrlKey || event.metaKey) && ['z','d'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      $(event.key.toLowerCase()==='z' ? 'undoEdit' : 'copySteps').click();
+    }
+  });
 
   function locate(row, list = program.steps, nested = false, path = '') {
     for (let index = 0; index < list.length; index++) {
@@ -177,19 +254,56 @@
   }
 
   function renderOutline() {
+    saveUndo();
+    if (!chosen.has(selectedRow)) chosen.clear();
     const outline = $('programOutline');
     outline.replaceChildren();
 
     function rows(list, path = '', nested = false) {
       list.forEach((row, index) => {
-        const item = button('', () => {
+        const item = button('', event => {
+          if ((event.ctrlKey || event.metaKey || event.shiftKey) && locate(selectedRow)?.list === list) {
+            chosen.add(selectedRow);
+            if (event.shiftKey) {
+              const from = list.indexOf(selectedRow);
+              list.slice(Math.min(from,index), Math.max(from,index)+1).forEach(r=>chosen.add(r));
+            } else if (chosen.has(row) && chosen.size>1) {
+              chosen.delete(row);
+              selectedRow = [...chosen].at(-1);
+              render();
+              return;
+            } else chosen.add(row);
+          } else chosen.clear();
           selectedRow = row;
           render();
         });
+        item.draggable = true;
+        item.ondragstart = event => {
+          drag = {row,list};
+          event.dataTransfer.setData('text/plain',path+index);
+          event.dataTransfer.effectAllowed = 'move';
+        };
+        item.ondragover = event => {
+          if (drag?.list !== list || drag.row === row) return;
+          event.preventDefault();
+          item.classList.add('drop-step');
+        };
+        item.ondragleave = () => item.classList.remove('drop-step');
+        item.ondragend = () => {drag=null;item.classList.remove('drop-step');};
+        item.ondrop = event => {
+          event.preventDefault();
+          if (drag?.list !== list || !list.includes(drag.row)) return;
+          selectedRow = drag.row;
+          list.splice(list.indexOf(selectedRow),1);
+          list.splice(index,0,selectedRow);
+          drag = null;
+          chosen.clear();
+          render();
+        };
         item.className = 'program-row';
         item.dataset.path = path + index;
         item.dataset.nested = String(nested);
-        item.setAttribute('aria-pressed', String(row === selectedRow));
+        item.setAttribute('aria-pressed', String(row === selectedRow || chosen.has(row)));
         const number = document.createElement('span');
         number.className = 'step-number';
         number.textContent = nested ? '↳' : String(index + 1).padStart(2, '0');
@@ -205,8 +319,11 @@
       });
     }
     rows(program.steps);
+    const count = selection().length;
+    $('deleteSteps').disabled = $('copySteps').disabled = !count;
+    $('editSelection').textContent = count>1 ? `已选 ${count} 步` : '拖动排序 · Ctrl 多选 · Ctrl + Z 撤销';
     $('programStepCount').textContent =
-      `${program.steps.length} 个步骤${program.id ? ' · 版本 ' + revision : ' · 尚未保存'}`;
+      `${program.steps.length} 个步骤${program.id ? ' · 版本 ' + revision : ''}${dirty() ? ' · 有未保存的修改' : ''}`;
     if (!program.steps.length) {
       const empty = document.createElement('div');
       empty.className = 'program-empty';
@@ -328,7 +445,7 @@
       for (const [key, label] of Object.entries(names)) params.append(field(label, row.params[key] ?? 2,
         n => row.params[key] = n, {
           min: key === 'output_speed_limit' ? 1 / 6 : 0.001,
-          max: ['max_speed', 'vel', 'angular_vel', 'output_speed_limit'].includes(key) ? 10 : null
+          max: speedLimits[key] ?? null
         }));
       box.append(params);
     }
@@ -358,8 +475,7 @@
           for (const [key, value] of Object.entries(params)) {
             if (Array.isArray(value)) continue;
             if (!Number.isFinite(value) || value <= 0) return row;
-            if (['max_speed', 'vel', 'angular_vel', 'output_speed_limit'].includes(key) && value > 10)
-              return row;
+            if (speedLimits[key] !== undefined && value > speedLimits[key]) return row;
             if (key === 'output_speed_limit' && value < 1 / 6) return row;
           }
         }
@@ -376,7 +492,10 @@
       invalid.focus();
       throw Error('请先修正标红字段');
     }
-    if (bad) throw Error('请检查当前步骤的目标与参数');
+    if (bad) {
+      $('programOutline').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+      throw Error('请检查当前步骤的目标与参数');
+    }
     program.name = $('programName').value.trim();
     if (!program.name) {
       $('programName').focus();
@@ -395,6 +514,18 @@
       await fn();
     } catch (e) {
       message(e.message, true);
+      if (document.body.dataset.view !== 'programs') window.PiArmWorkspace.warn(e.message);
+      const step = /步骤\s*(\d+)/.exec(e.message);
+      if (step) {
+        const badPath = sourcePath(program.steps, Number(step[1])-1);
+        const row = [...$('programOutline').children].find(el=>el.dataset.path === badPath);
+        if (row) {
+          row.click();
+          const selected = $('programOutline').querySelector('[aria-pressed=true]');
+          selected?.classList.add('step-error');
+          selected?.scrollIntoView({block:'nearest'});
+        }
+      }
     }
   }
 
@@ -418,6 +549,7 @@
   }
   $('programName').addEventListener('input', () => {
     program.name = $('programName').value;
+    renderOutline();
   });
 
   function addInstruction(type) {
@@ -433,37 +565,33 @@
   $('programAdd').onclick = () => {
     addInstruction('wait');
   };
-  $('programNew').onclick = () => {
-    program = {
-      schema_version: 2,
-      name: '新程序',
-      steps: []
-    };
-    revision = 0;
-    render();
+  $('programNew').onclick = async () => {
+    if (await discard()) resetEditor({schema_version:2,name:'新程序',steps:[]});
   };
   $('programRefresh').onclick = () => action(refreshList);
   $('programLoad').onclick = () => action(async () => {
-    program = await rpc('program_get', {
-      id: $('programSelect').value
-    });
-    revision = program.revision;
-    render();
+    const id = $('programSelect').value;
+    if (!id || !await discard()) return;
+    const before = JSON.stringify(program);
+    const doc = await rpc('program_get',{id});
+    if (before === JSON.stringify(program)) resetEditor(doc);
+    else message('编辑区已变化，请重新打开。',true);
   });
   $('programSave').onclick = () => action(async () => {
-    program = await rpc('program_save', {
-      program: documentValue(),
-      revision
-    });
-    revision = program.revision;
-    render();
+    const draft = documentValue();
+    const doc = await rpc('program_save',{program:draft,revision});
+    if (JSON.stringify(program) !== JSON.stringify(draft)) {
+      message('已保存提交时的版本，编辑区仍有新修改。');
+      return;
+    }
+    resetEditor(doc);
     await refreshList();
     $('programSelect').value = program.id;
     message('程序已保存，版本 ' + revision);
   });
   $('programDelete').onclick = () => action(async () => {
     const p = programs.find(p => p.id === $('programSelect').value);
-    if (p && confirm(`删除程序「${p.name}」？`)) {
+    if (p && await window.PiArmWorkspace.confirm(`删除程序「${p.name}」？`,'删除程序')) {
       await rpc('program_delete', {
         id: p.id,
         revision: p.revision
@@ -483,15 +611,17 @@
   $('programImport').onchange = event => action(async () => {
     const file = event.target.files[0];
     if (!file) return;
+    event.target.value = '';
+    if (!await discard()) return;
+    const before = JSON.stringify(program);
     const imported = JSON.parse(await file.text());
     const {program: doc} = await rpc('program_validate', {
       program: {schema_version: 1, ...imported}
     });
     delete doc.id;
     delete doc.revision;
-    program = doc;
-    revision = 0;
-    render();
+    if (before !== JSON.stringify(program)) throw Error('编辑区已变化，请重新导入');
+    resetEditor(doc,true);
     message('已导入编辑区，请保存后使用');
     event.target.value = '';
   });
@@ -499,47 +629,135 @@
       ['executionPause', 'execution_pause'],
       ['executionResume', 'execution_resume'],
       ['executionStop', 'execution_stop']
-    ]) $(id).onclick = () => action(() => rpc(cmd));
+    ]) $(id).onclick = () => {
+      if ($(id).disabled || !state?.execution?.run_id) return;
+      const run_id = state.execution.run_id;
+      action(() => rpc(cmd, {run_id}));
+    };
 
-  $('historyRefresh').onclick = () => action(async () => {
-    const result = await rpc('run_list');
-    $('historyList').replaceChildren();
-    for (const run of result.runs) {
-      const row = document.createElement('div');
-      const title = document.createElement('span');
-      title.textContent = `${run.started_at} · ${run.name} · ${statuses[run.status]||run.status} `;
-      row.append(title, button('详情', () => action(async () => {
-          const data = await rpc('run_get', {
-            run_id: run.run_id
-          });
-          $('historyDetail').textContent =
-            `${data.run.name}\n运行编号：${data.run.run_id}\n结果：${statuses[data.run.status]||data.run.status}\n停止确认：${data.run.stop_confirmed?'已确认':'无确认记录'}\n${data.run.message||''}\n\n` +
-            data.steps.map(s =>
-              `步骤 ${s.index} · ${labels[s.type]||s.type} · ${statuses[s.status]||s.status}\n任务 ${s.task_id||'—'} · 耗时 ${Number(s.elapsed_s||0).toFixed(3)} s\n${s.params?'目标 / 参数：'+JSON.stringify(s.params):'等待 '+s.seconds+' s'}\n${s.message||''}`
-            ).join('\n\n');
-        })),
-        ...['json', 'csv'].map(format => button('导出 ' + format.toUpperCase(), () => action(
-          async () => {
-            const data = await rpc('run_export', {
-              run_id: run.run_id,
-              format
-            });
-            download(data.content, `pi-arm-${run.run_id}.${format}`, format === 'csv' ?
-              'text/csv' : 'application/json');
-          }))));
-      $('historyList').append(row);
+  window.PiArmHistory?.attach({history,rpc,download,labels,statuses});
+  function sourcePath(list, index) {
+    if (index < 0) return null;
+    for (const [i,row] of list.entries()) {
+      const width = row.type === 'repeat' ? row.count * row.steps.length : 1;
+      if (index < width) return row.type === 'repeat' ? i+'.'+index%row.steps.length : String(i);
+      index -= width;
     }
-  });
+    return null;
+  }
+
+  // 同一轮共享一个计时区间。轮号从 1 重新开始时，单独统计下一段循环。
+  function buildTimePlan(steps = [], records = []) {
+    const periods = new Array(steps.length);
+    for (let start = 0; start < steps.length;) {
+      const cycle = steps[start].cycle;
+      let end = start + 1;
+      if (cycle) while (end < steps.length && steps[end].cycle === cycle) end++;
+      const previous = periods[start - 1];
+      const series = cycle > 1 && previous?.cycle === cycle - 1 ? previous.series : {};
+      series.end = end;
+      series.lastCycle = cycle;
+      periods.fill({start, end, cycle, series}, start, end);
+      start = end;
+    }
+    // run_get 已带回完成的步骤。中途打开页面时复用它们，等待中的暂停不计入样本。
+    const samples = [];
+    for (const step of records) {
+      if (step.status !== 'SUCCEEDED' || !Number.isFinite(step.elapsed_s) || step.elapsed_s < 0) continue;
+      samples[step.index - 1] = step.type === 'wait' && Number.isFinite(step.seconds)
+        ? Math.min(step.elapsed_s, step.seconds) : step.elapsed_s;
+    }
+    return {periods, samples};
+  }
+
+  // 每个区间只结算一次。未完整观测到的轮次不参与均值，后续普通步骤按整步均值估算。
+  function estimateAtStart(t, plan, period, start, stepCount) {
+    if (!t.stats || t.plan !== plan) {
+      t.plan = plan;
+      t.stats = {next:0, total:0, count:0, roundTime:0, rounds:0};
+    }
+    const stats = t.stats;
+    while (stats.next < start) {
+      const first = stats.next;
+      const prior = plan?.periods[first];
+      stats.next = prior?.end ?? first + 1;
+      let duration = 0;
+      for (let i = first; i < stats.next; ++i) {
+        if (t.samples[i] == null) {
+          duration = null;
+          break;
+        }
+        duration += t.samples[i];
+      }
+      if (!Number.isFinite(duration)) continue;
+      stats.total += duration;
+      stats.count += stats.next - first;
+      if (prior?.cycle) {
+        if (stats.series !== prior.series) {
+          stats.series = prior.series;
+          stats.roundTime = stats.rounds = 0;
+        }
+        stats.roundTime += duration;
+        ++stats.rounds;
+      }
+    }
+    const perStep = stats.count ? stats.total / stats.count : 0;
+    let remaining = stats.count >= 3 ? perStep * (stepCount - start) : 0;
+    if (period?.cycle && stats.series === period.series) {
+      const cyclesLeft = period.series.lastCycle - period.cycle + 1;
+      remaining = stats.roundTime / stats.rounds * cyclesLeft + perStep * (stepCount - period.series.end);
+    }
+    if (remaining <= 0) return null;
+    // 中途打开时，本轮已完成的步骤也要从预计时长中扣除。
+    for (let i = start; i < t.done; ++i) remaining -= t.samples[i] ?? 0;
+    return t.stepStart + remaining;
+  }
+
+  function remainingSeconds(run, done, plan) {
+    const now = performance.now() / 1000;
+    if (timing?.id !== run.run_id || done < timing.done) {
+      timing = {id:run.run_id, initial:done, done, elapsed:0, stepStart:0, samples:[]};
+    }
+    const t = timing;
+    // 快照比首帧反馈晚到。合并已有样本，重连后仍可复用此前完整的轮次。
+    if (plan && t.samples !== plan.samples) {
+      t.samples.forEach((seconds, i) => { plan.samples[i] ??= seconds; });
+      t.samples = plan.samples;
+    }
+    const moving = run.status === 'RUNNING' || run.status === 'PAUSING';
+    if (t.last != null) t.elapsed += now - t.last;
+    t.last = moving ? now : null;
+    if (done > t.done) {
+      // 首次看到的可能是半步，不能把它当成一个完整样本。短等待也可能跨帧。
+      if (t.initial === 0 || t.done !== t.initial) {
+        const seconds = (t.elapsed - t.stepStart) / (done - t.done);
+        for (let i = t.done; i < done; ++i) t.samples[i] = seconds;
+      }
+      t.done = done;
+      t.stepStart = t.elapsed;
+    }
+    if (run.status === 'STOPPING' || run.status === 'STARTING') return null;
+    const period = plan?.periods[done];
+    if (run.cycle && !period) return null;
+    const start = period?.start ?? done;
+    // 只在整轮（普通程序为整步）结束时更新预计结束时刻。区间内只做倒计时。
+    if (t.periodStart !== start || t.plan !== plan) {
+      t.periodStart = start;
+      t.finish = estimateAtStart(t, plan, period, start, run.step_count);
+    }
+    return t.finish == null ? null : Math.max(0, Math.ceil(t.finish - t.elapsed));
+  }
 
   function renderExecution(run, active) {
-    if (run?.mode === 'program' && run.run_id !== runSnapshot?.run_id && !snapshotRequest && Date.now() >
+    if (gate.fresh && run?.mode === 'program' && run.run_id !== runSnapshot?.run_id && !snapshotRequest && Date.now() >
       retrySnapshotAt) {
       snapshotRequest = run.run_id;
       rpc('run_get', {
           run_id: run.run_id
         }).then(data => {
           runSnapshot = data.run;
-          renderExecution(state?.execution, Boolean(state?.execution?.run_id && !terminal.has(state
+          timePlan = buildTimePlan(runSnapshot.steps, data.steps);
+          renderExecution(gate.fresh ? state?.execution : null, Boolean(gate.fresh && state?.execution?.run_id && !terminal.has(state
             .execution.status)));
         })
         .catch(() => {
@@ -558,7 +776,7 @@
       const note = document.createElement('p');
       note.textContent = '下面显示本次固定的步骤；编辑区的修改用于下次启动。';
       $('programRunning').replaceChildren(title, note);
-      frozen.steps.slice(Math.max(0, current - 2), current + 3).forEach((step, i) => {
+      (frozen.steps || []).slice(Math.max(0, current - 2), current + 3).forEach((step, i) => {
         const index = Math.max(0, current - 2) + i;
         const line = document.createElement('div');
         line.className = 'program-row';
@@ -569,18 +787,8 @@
       });
     }
     renderedRun = key;
-    const sameDocument = frozen && JSON.stringify(frozen.snapshot.steps) === JSON.stringify(program.steps);
-    const flattened = [];
-
-    function flatten(list, path = '') {
-      list.forEach((r, i) => {
-        if (r.type === 'repeat') {
-          for (let c = 0; c < Math.min(r.count, 10000); c++) flatten(r.steps, path + i + '.');
-        } else flattened.push(path + i);
-      });
-    }
-    if (sameDocument) flatten(program.steps);
-    const path = flattened[current];
+    const sameDocument = active && frozen && JSON.stringify(frozen.snapshot?.steps) === JSON.stringify(program.steps);
+    const path = sameDocument ? sourcePath(program.steps,current) : null;
     $('programSteps').querySelectorAll('.program-row').forEach(el => el.classList.toggle('current-step',
       active && el.dataset.path === path));
   }
@@ -599,25 +807,54 @@
     refresh(next, nextGate) {
       state = next;
       gate = nextGate;
-      const run = next?.execution,
-        active = Boolean(run?.run_id && !terminal.has(run.status));
+      const live = gate.fresh && next?.state_available !== false;
+      if (live && next.execution) lastRun = next.execution;
+      const run = live ? next?.execution : lastRun;
+      const active = live && activeRun(run);
+      const uncertain = !live && activeRun(run);
+      const problem = run?.stop_unconfirmed || ['FAILED','INTERRUPTED'].includes(run?.status);
+      // 单次运动的状态由示教页下方展示，避免步进按钮在按下后换行移位。
+      execution.hidden = !(uncertain || problem || (run?.run_id && run.mode !== 'manual'));
+      execution.dataset.status = uncertain ? 'unknown' : (run?.status || '');
       $('executionName').textContent = run?.run_id ?
-        `${run.name} · ${{sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'}[run.mode]||'执行任务'}` : '无程序或脚本运行';
+        `${run.name} · ${({sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'})[run.mode] || '执行任务'}` :
+        gate.launching ? '正在提交任务' : live ? '无程序或脚本运行' : '运行状态未知';
       const detail = [];
       if (run?.run_id) {
-        detail.push(`${active ? '' : '上次运行'}${statuses[run.status] || run.status}`);
-        if (run.step_index) detail.push(`步骤 ${run.step_index}${run.step_count ? '/' + run.step_count : ''}`);
+        detail.push(!live ? '连接中断或反馈过期，运行状态未知' :
+          `${active ? '' : '上次运行'}${statuses[run.status] || run.status}`);
+        if (run.step_index) detail.push(`${live?'':'最后已知'}步骤 ${run.step_index}${run.step_count ? '/' + run.step_count : ''}`);
         if (run.message) detail.push(run.message);
       }
-      if (run?.status === 'STOPPING') detail.push('正在确认停止');
-      else if (run?.stop_unconfirmed) detail.push('停止待确认');
+      if (uncertain && run.mode === 'program') detail.push('树莓派可能仍在运行，请重连核对');
+      if (run?.stop_unconfirmed) detail.push('停止待确认');
+      const frozen = run?.run_id && runSnapshot?.run_id === run.run_id ? runSnapshot : null;
+      const row = frozen?.steps?.[run.step_index-1];
+      if (active && row) {
+        if (row.cycle) detail.push(`第 ${row.cycle} 轮`);
+        const point = row.point_name || points.find(p=>p.id && p.id===row.point_id)?.name;
+        detail.push(point || (row.type === 'wait' ? `等待 ${row.seconds} s` : labels[row.type]));
+      }
+      progress.hidden = !active || !run?.step_count || run.mode !== 'program';
+      if (!progress.hidden) {
+        const done = Math.max(0,run.step_index-1);
+        progress.max = run.step_count;
+        progress.value = done;
+        const seconds = remainingSeconds(run, done, frozen ? timePlan : null);
+        if (seconds != null) detail.push(seconds > 0 ? `预计剩余 ${seconds} s` : '已超出预计时间');
+        else if (row?.cycle && run.status === 'RUNNING') detail.push('整轮计时中');
+      } else timing = null;
       $('executionDetail').textContent = detail.join(' · ');
-      $('executionPause').disabled = !active || !['RUNNING', 'PAUSING'].includes(run.status);
-      $('executionResume').disabled = !active || run.status !== 'PAUSED';
+      const controllable = active && !next?.read_only && !next?.commissioning && !gate.stopping &&
+        !gate.changing && !run?.stop_unconfirmed && !next.hold_error;
+      $('executionPause').disabled = !controllable || run.status !== 'RUNNING' || run.mode === 'manual';
+      $('executionResume').disabled = !controllable || run.status !== 'PAUSED' || !next.control_permitted;
       $('executionStop').disabled = gate.connectionState !== 'connected' || next?.read_only;
-      $('programStart').disabled = !gate.permitted;
+      execution.lastElementChild.hidden = !active || run?.mode === 'manual';
+      $('programStart').disabled = !gate.permitted || gate.launching;
+      $('programStart').textContent = gate.launching ? '正在受理…' : '▶ 启动程序';
       window.PiArmPendant?.refresh(next, gate);
-      renderExecution(run, active);
+      renderExecution(live ? run : null, active);
     }
   };
   render();

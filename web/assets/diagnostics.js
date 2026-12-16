@@ -1,7 +1,10 @@
 // Diagnostic rendering and export share the control page's state and formatters.
 function stopRecoveryHint(state) {
   const missing = state.motor_ids?.filter((_, i) => state.motor_fresh?.[i] !== true);
-  if (missing?.length) return `等待 CAN ${missing.join("、")} 恢复反馈，再点“停止运动”。`;
+  if (missing?.length) {
+    const wait = `等待 CAN ${missing.join("、")} 恢复反馈`;
+    return state.motion_stop_failed ? `${wait}后，点击“停止运动”重试停止。` : `${wait}，再点“停止运动”。`;
+  }
   const { code, axis } = state.kinematics_error || {};
   if (!state.kinematics_valid && state.motor_fresh?.length === 6 && state.motor_fresh.every(Boolean)) {
     const reason = {
@@ -17,7 +20,51 @@ function stopRecoveryHint(state) {
   return "六轴反馈恢复并稳定后，点“停止运动”确认当前状态。";
 }
 
+let feedbackHistory;
+function buildFeedbackHistory() {
+  const board = document.createElement('div');
+  board.id = 'feedbackMatrix';
+  document.getElementById('diagnosticSummary').before(board);
+  const rows = motorIds.map(id => {
+    const el = document.createElement('article');
+    el.innerHTML = `<strong>CAN ${id}</strong><span></span><canvas width="240" height="62" aria-label="最近六十帧反馈年龄"></canvas><small></small>`;
+    board.append(el);
+    return {el, data:[], ctx:el.querySelector('canvas').getContext('2d')};
+  });
+  let previous, controller;
+  return (state, fresh) => {
+    if (previous===state && fresh) return;
+    previous = state;
+    if (!fresh || state?.controller_instance_id !== controller) rows.forEach(r=>r.data.length=0);
+    controller = state?.controller_instance_id;
+    rows.forEach(({el, data, ctx},i)=>{
+      const j=state?.motor_ids?.indexOf(i+1);
+      const age=state?.motor_ages_sec?.[j];
+      const ok=fresh && state.motor_fresh?.[j] && Number.isFinite(age);
+      const code=state?.motor_error_codes?.[j];
+      const cause=!ok?'反馈过期':code?'电机错误 '+code:!state.kinematics_valid?'位置解算异常':
+        state.motor_in_motion?.[j]?'运动中':state.motor_enabled?.[j]?'已使能':'未使能';
+      el.dataset.problem=String(!ok || Boolean(code) || !state?.kinematics_valid);
+      el.querySelector('span').textContent=fresh?cause:'等待反馈';
+      if (fresh) data.push(ok ? age*1000 : null);
+      if (data.length>60) data.shift();
+      const range=Math.max(100,...data);
+      el.querySelector('small').textContent=ok ? `反馈 ${Math.round(age*1000)} ms · 峰值 ${Math.round(Math.max(...data))} ms` : '反馈不可用';
+      ctx.clearRect(0,0,240,62);
+      ctx.strokeStyle='#147c99';
+      ctx.lineWidth=2;
+      ctx.beginPath();
+      data.forEach((v,k)=>{
+        if(v===null) return;
+        ctx[data[k-1]==null?'moveTo':'lineTo'](k*4,60-57*v/range);
+      });
+      ctx.stroke();
+    });
+  };
+}
 function updateDiagnostics(state, fresh) {
+  feedbackHistory ??= buildFeedbackHistory();
+  feedbackHistory(state,fresh);
   const summary = document.getElementById("diagnosticSummary");
   if (!state) {
     summary.textContent =
@@ -33,7 +80,7 @@ function updateDiagnostics(state, fresh) {
       if (state.motion_stop_pending)
         reasons.push("正在等待电机停止确认，暂不允许新运动");
       if (state.motion_stop_failed)
-        reasons.push(stopRecoveryHint(state));
+        reasons.push(`停止未确认。${stopRecoveryHint(state)}`);
       if (!state.hardware_connected) reasons.push("硬件连接异常");
       if (!state.calibrated)
         reasons.push("标定无效：仍可查看原始电机反馈，模型角可能不可用");

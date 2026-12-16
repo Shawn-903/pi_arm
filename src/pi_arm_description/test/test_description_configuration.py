@@ -137,6 +137,13 @@ class DescriptionConfigurationTest(unittest.TestCase):
             self.assertAlmostEqual(float(limit.attrib["lower"]), lower)
             self.assertAlmostEqual(float(limit.attrib["upper"]), upper)
 
+    def test_joint_velocity_limit_includes_twenty_degrees_per_second(self) -> None:
+        for joint in self.root.findall("joint"):
+            if joint.attrib["type"] != "revolute":
+                continue
+            with self.subTest(joint=joint.attrib["name"]):
+                self.assertEqual(float(joint.find("limit").attrib["velocity"]), math.radians(20))
+
     def test_confirmed_packing_pose_is_inside_joint_limits(self) -> None:
         # Check without a tolerance: rounded URDF bounds must not exclude the
         # operator's degree-to-radian conversion at a software boundary.

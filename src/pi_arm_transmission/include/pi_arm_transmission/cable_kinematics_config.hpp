@@ -42,6 +42,19 @@ struct OutputPositionLimits
   double upper_position_rad{0.0};
 };
 
+// 去掉肩部耦合后的输出轴坐标。外沿处补偿降为零。
+struct BacklashBand
+{
+  std::size_t motor{0};
+  double shoulder_gain{0.0};
+  double half_gap{0.0};
+  double lower{0.0};
+  double upper{0.0};
+  double fade_slope{0.0};
+  double shoulder_end{0.0};
+  double shoulder_slope{0.0};
+};
+
 struct CableKinematicsParameters
 {
   // Sign of each complete cable equation in the physical output-shaft frame.
@@ -61,6 +74,8 @@ struct CableKinematicsParameters
   double cosine_singularity_threshold{1.0e-6};
   double compatibility_tolerance{1.0e-9};
   double output_limit_tolerance_rad{1.0e-6};
+  std::array<BacklashBand, 3> backlash{};
+  bool has_backlash() const noexcept {return backlash.front().half_gap > 0.0;}
 };
 
 }  // namespace pi_arm_transmission

@@ -134,6 +134,8 @@ def run_fixture(browser, url, screenshots):
     page.wait_for_function('PiArmViewer.snapshot().ready', timeout=120000)
     snapshot = page.evaluate('PiArmViewer.snapshot()')
     assert snapshot['state'] == 'reference' and not snapshot['valid']
+    assert snapshot['cableMode'] == 'steel' and snapshot['cablesVisible']
+    assert not snapshot['previewCablesVisible']
     manifest = json.loads((ROOT/'web/model/manifest.json').read_text())
     triangle_count = 0
     for record in manifest['meshes']:
@@ -158,7 +160,7 @@ def run_fixture(browser, url, screenshots):
     samples += [[rng.uniform(-v, v) for v in [120, 95, 160, 56, 116, 120]] for _ in range(20)]
     for q in samples:
         snapshot = update(fixture(q))
-        assert snapshot['valid']
+        assert snapshot['valid'] and snapshot['cablesVisible']
         verify_transforms(snapshot, q)
     print('PASS 34 source-URDF FK poses, all 14 links, 6 mimic joints, degree/radian conversion', flush=True)
 
@@ -197,6 +199,16 @@ def run_fixture(browser, url, screenshots):
     snapshot = page.evaluate('PiArmViewer.snapshot()')
     assert math.isclose(snapshot['previewJoints']['joint_03'][0], math.radians(-85.6))
     verify_transforms(snapshot, q)
+    for mode in ('axis', 'off', 'steel'):
+        page.locator('#viewerCables').select_option(mode)
+        current = page.evaluate('PiArmViewer.snapshot()')
+        assert current['cableMode'] == mode
+        assert current['cablesVisible'] == current['previewCablesVisible'] == (mode != 'off')
+        assert page.locator('#viewerCableKey').is_visible() == (mode == 'axis')
+        assert current['previewJoints'] == snapshot['previewJoints']
+        verify_transforms(current, q)
+    assert sent == [], sent
+    print('PASS steel, axis colours and hidden cables, independent live/preview poses', flush=True)
     page.locator('#viewerPreview').select_option('single')
     page.locator('#target4').fill('12')
     snapshot = page.evaluate('PiArmViewer.snapshot()')
@@ -213,6 +225,7 @@ def run_fixture(browser, url, screenshots):
     assert math.isclose(page.evaluate('PiArmViewer.snapshot().previewJoints.joint_07[0]'), math.radians(10.5))
     page.locator('#viewerPreview').select_option('none')
     assert not page.evaluate('PiArmViewer.snapshot().previewVisible')
+    assert not page.evaluate('PiArmViewer.snapshot().previewCablesVisible')
     for name in ('front', 'side', 'top', 'iso'):
         page.locator(f'[data-camera-view="{name}"]').click()
     page.locator('#viewerAxes').uncheck()
@@ -229,7 +242,9 @@ def run_fixture(browser, url, screenshots):
 
     for width, height in [(1440, 1100), (1024, 768), (390, 844)]:
         page.set_viewport_size(dict(width=width, height=height))
+        page.locator('#connectionToggle').click()
         page.locator('#viewRole').select_option('developer')
+        page.locator('#connectionToggle').click()
         for view in ('commissioning', 'workbench', 'diagnostics', 'workbench'):
             page.locator(f'[data-view-target="{view}"]').click()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width, view)
@@ -246,6 +261,7 @@ def run_fixture(browser, url, screenshots):
     verify_transforms(page.evaluate('PiArmViewer.snapshot()'), q)
     page.locator('#viewerPreview').select_option('packing')
     assert not page.evaluate('PiArmViewer.snapshot().previewVisible')
+    page.locator('#connectionToggle').click()
     page.locator('#disconnectBtn').click()
     assert '最后有效姿态' in page.locator('#viewerStatus').inner_text()
     assert sent == [], sent

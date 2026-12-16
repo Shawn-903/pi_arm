@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <map>
@@ -56,9 +57,9 @@ namespace
 
 // MoveL / goal-reject TCP caps (SI). Keep numerically aligned with
 // pi_arm_moveit_config/config/pilz_cartesian_limits.yaml used by move_group Pilz.
-constexpr double kMaxTransVelMps = 0.1;              // 100 mm/s
+constexpr double kMaxTransVelMps = 0.2;              // 200 mm/s
 constexpr double kMaxTransAccMps2 = 0.2;             // 200 mm/s²
-constexpr double kMaxRotVelRadps = 0.17453292519943295;      // 10 deg/s
+constexpr double kMaxRotVelRadps = 0.3490658503988659;       // 20 deg/s
 // Pilz-style derived rotational acceleration for goal validation / logging only.
 constexpr double kMaxRotAccRadps2 = kMaxTransAccMps2 / kMaxTransVelMps * kMaxRotVelRadps;
 
@@ -341,13 +342,15 @@ private:
     return speed == 0.0 ? kMaxRotVelRadps : speed;
   }
 
-  pi_arm_transmission::CableMotion::History j2_history(
+  pi_arm_transmission::CableMotion::History motion_history(
     const pi_arm_interfaces::msg::HardwareState & state) const
   {
-    if (!j2_) {return {};}
+    if (!j2_ && !cable_->parameters().has_backlash()) {return {};}
     if (state.model_output_positions_rad.size() != 6 || state.positions.size() != 6) {return {};}
-    return pi_arm_transmission::CableMotion(*cable_, j2_.get()).from_feedback(
-      state.model_output_positions_rad[1], state.positions[1]);
+    pi_arm_transmission::Vector6 output{}, joints{};
+    std::copy_n(state.model_output_positions_rad.begin(), 6, output.begin());
+    std::copy_n(state.positions.begin(), 6, joints.begin());
+    return pi_arm_transmission::CableMotion(*cable_, j2_.get()).from_feedback(output, joints);
   }
 
   std::vector<double> direct_targets(const DirectMove::Goal & request,
@@ -361,7 +364,7 @@ private:
     }
     pi_arm_transmission::Vector6 output{}, joint{};
     std::copy(request.positions.begin(), request.positions.end(), output.begin());
-    const auto history = j2_history(feedback);
+    const auto history = motion_history(feedback);
     const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), history);
     if (j2_ && !history.valid) {throw std::runtime_error("CAN2 feedback unavailable");}
     if (!cable_->check_output_position_limits(output) ||
@@ -522,7 +525,7 @@ private:
       }
       pi_arm_transmission::Vector6 target{}, output{};
       std::copy(response->target_positions.begin(), response->target_positions.end(), target.begin());
-      const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), j2_history(start));
+      const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), motion_history(start));
       if (!motion.joint_to_output_position(target, output) || !cable_->check_output_position_limits(output)) {
         throw std::runtime_error("preview output limit exceeded");
       }
@@ -613,7 +616,7 @@ private:
     if (trajectory.joint_names != feedback.joint_names) {
       throw std::runtime_error("trajectory requires canonical complete joint order");
     }
-    const auto history = j2_history(feedback);
+    const auto history = motion_history(feedback);
     if (j2_ && !history.valid) {throw std::runtime_error("missing J2 feedback for trajectory");}
     return retime_trajectory(trajectory, feedback.positions, joint_limits_, *cable_,
       protocol_ratios_, output_speed, j2_.get(), history);
@@ -639,9 +642,10 @@ private:
         throw std::runtime_error("invalid protocol angle ratio");
       }
     }
+    const auto & cable_file = control.hardware_parameters.at("cable_kinematics_file");
     cable_ = std::make_unique<pi_arm_transmission::CableKinematics>(
-      pi_arm_transmission::load_cable_kinematics_config(
-        control.hardware_parameters.at("cable_kinematics_file")));
+      pi_arm_transmission::load_cable_kinematics_config(cable_file));
+    cable_model_name_ = std::filesystem::path(cable_file).filename().string();
     const auto profile = control.hardware_parameters.find("j2_compensation_file");
     if (profile != control.hardware_parameters.end()) {
       j2_ = pi_arm_transmission::load_j2_prediction(profile->second);
@@ -1044,6 +1048,9 @@ private:
     }
     message.stamp = now();
     message.controller_instance_id = controller_instance_id_;
+    message.cable_model_name = cable_model_name_;
+    message.j2_compensation_enabled = static_cast<bool>(j2_);
+    message.backlash_compensation_enabled = cable_->parameters().has_backlash();
     if (message.state == pi_arm_interfaces::msg::RobotState::DISCONNECTED) {
       invalidate_feedback(message.hardware);
     }
@@ -1233,7 +1240,7 @@ private:
     std::copy(hw.positions.begin(), hw.positions.end(), q.begin());
     std::copy(hw.velocities.begin(), hw.velocities.end(), dq.begin());
     if (!cable_) {return result;}
-    const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), j2_history(hw));
+    const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), motion_history(hw));
     if (!motion.joint_to_output_velocity(q, dq, speeds)) {return result;}
     for (std::size_t i = 0; i < ArrivalWindow::axes; ++i) {
       pi_arm_transmission::Vector6 unit{}, mapped{};
@@ -2363,6 +2370,7 @@ private:
   bool hold_in_session_{false};
   std::map<std::string, JointLimits> joint_limits_;
   std::unique_ptr<pi_arm_transmission::CableKinematics> cable_;
+  std::string cable_model_name_;
   std::unique_ptr<const pi_arm_transmission::J2Prediction> j2_;
   std::vector<std::string> feedback_order_;
   std::vector<int32_t> motor_order_;

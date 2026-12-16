@@ -6,7 +6,7 @@ bool armed
 bool hold_position
 # 任务租约编号；非零编号用于匹配本次任务，0 用于显式停止。
 uint64 lease_id
-# 本次租约的输出轴速度上限，单位 rad/s；0 使用默认 10°/s。
+# 本次租约的输出轴速度上限，单位 rad/s；0 使用默认 20°/s。
 float64 max_output_velocity
 ---
 bool success

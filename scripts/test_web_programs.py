@@ -32,7 +32,6 @@ def main():
             page = browser.new_page(viewport=dict(width=1440, height=1000))
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.on("dialog", lambda dialog: dialog.accept())
             page.goto(args.url or f"http://127.0.0.1:{server.server_port}/control.html?ws={args.ws}")
             page.locator("#connectBtn").click()
             page.wait_for_function('lastState?.hardware_type==="mock" && lastState.state_available')
@@ -48,7 +47,7 @@ def main():
             page.locator('#teachTab-target').click()
             target = page.locator('#multiMoveBtn').bounding_box()
             model = page.locator('#viewerStage').bounding_box()
-            assert target['x'] + target['width'] <= model['x'] and target['y'] + target['height'] < 1000
+            assert model['x'] + model['width'] <= target['x'] and target['y'] + target['height'] < 1000
             page.locator('[data-view-target="programs"]').click()
             page.locator("#programName").fill(prefix)
             page.locator("#programAdd").click()
@@ -119,7 +118,12 @@ def main():
             page.locator("dialog input").nth(0).fill(prefix + " edited")
             page.locator("dialog input").nth(1).fill("保存备注")
             assert ".123456789" in page.locator("dialog input").nth(2).input_value()
-            page.locator("dialog input").nth(2).fill(", ".join(map(str, [0.234567891] + [0.123456789] * 5)))
+            assert page.locator('dialog input[type=number]').count() == 6
+            page.locator('dialog input[type=number]').first.fill("0.234567891")
+            assert page.evaluate('''() => {
+                const r = document.getElementById("globalStop").getBoundingClientRect();
+                return document.elementFromPoint(r.x + r.width/2, r.y + r.height/2)?.closest("button")?.id === "globalStop";
+            }''')
             page.locator("dialog button").filter(has_text="保存修改").click()
             page.wait_for_function('document.getElementById("pointStatus").textContent.includes("已更新")')
             assert page.locator(".point-card").first.get_attribute("data-point-id") == identity
@@ -155,8 +159,12 @@ def main():
             page.set_viewport_size(dict(width=1440, height=1000))
             page.locator('[data-view-target="points"]').click()
             page.locator(".point-card").first.locator('[data-point-action="delete"]').click()
+            page.locator('#acceptAction').click()
+            page.wait_for_function('pending.size===0')
             page.locator('[data-view-target="programs"]').click()
             page.locator("#programDelete").click()
+            page.locator('#acceptAction').click()
+            page.wait_for_function('pending.size===0')
             assert not errors, errors
             browser.close()
     finally:

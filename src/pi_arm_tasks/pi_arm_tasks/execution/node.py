@@ -25,6 +25,8 @@ from .engine import Engine, ExecutionError
 from .plan import validate_motion
 from .store import Store, encode
 
+DEFAULT_MOVEL_PARAMS = dict(linear_vel=20.0, linear_acc=20.0, angular_vel=4.0, angular_acc=5.0)
+
 
 class Adapter:
     def __init__(self, bridge):
@@ -237,7 +239,7 @@ class Adapter:
             if command == "move"
             else dict(vel=DEFAULT_ANGULAR_SPEED_DEG_S, acc=5.0)
             if command == "movej"
-            else dict(linear_vel=10.0, linear_acc=20.0, angular_vel=2.0, angular_acc=5.0)
+            else DEFAULT_MOVEL_PARAMS
         )
         for key, value in defaults.items():
             params.setdefault(key, value)
@@ -292,9 +294,7 @@ class Adapter:
                 pose = pose_record("tool0", [v / 1000 for v in position], rotation)
                 command = "movel"
                 params.update(target=position + pose["rpy_deg"])
-                for key, value in dict(
-                    linear_vel=10.0, linear_acc=20.0, angular_vel=2.0, angular_acc=5.0
-                ).items():
+                for key, value in DEFAULT_MOVEL_PARAMS.items():
                     params.setdefault(key, value)
         validate_motion(command, params)
         self.check_joint_targets(command, params)

@@ -111,9 +111,9 @@ def main():
                     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                     params.pop("request_id"),
                 )
-                expected = dict(space=space, axis=axis, delta=sign * delta, output_speed_limit=10)
+                expected = dict(space=space, axis=axis, delta=sign * delta, output_speed_limit=20)
                 if space == "joint":
-                    expected["max_speed"] = 10
+                    expected["max_speed"] = 20
                 assert params == expected
                 run_id = "run-" + str(request["msg_id"])
                 sockets[0].send(

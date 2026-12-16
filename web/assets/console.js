@@ -26,6 +26,9 @@
     .join("");
   function showView(view) {
     if (!(view in titles)) return;
+    window.PiArmWorkspace.dismiss();
+    window.PiArmWorkspace.collapseModel();
+    if (view !== 'points') window.PiArmTeaching?.closeEditor?.();
     if (document.body.dataset.view !== view) window.scrollTo(0, 0);
     window.PiArmViewer?.setView(view);
     if (
@@ -94,7 +97,7 @@
         q >= bounds[0] - packingWarningMarginDeg && q <= bounds[1] + packingWarningMarginDeg;
     });
   }
-  function refresh(state, { fresh, permitted, connectionState }) {
+  function refresh(state, { fresh, permitted, connectionState, occupied, launching, stopping }) {
     fresh = Boolean(fresh && state?.state_available !== false);
     const connected = connectionState === "connected";
     const valid = Boolean(fresh && state?.kinematics_valid);
@@ -124,7 +127,8 @@
     text(
       "consoleRobotState",
       fresh
-        ? states[state.robot_state] || state.robot_state || "未知"
+        ? (state.robot_state === "READY" && state.motor_enabled?.length === 6 && state.motor_enabled.every(Boolean)
+            ? "就绪 · 已使能" : states[state.robot_state] || state.robot_state || "未知")
         : "等待反馈",
     );
     text(
@@ -172,6 +176,16 @@
       hint = "核对实物姿态后点“使能”，显示“就绪”时可发送新的运动。";
     } else if (problem) {
       hint = `${state.kinematics_error.code === "JOINT_COMMAND_LIMIT_WARNING" ? "反馈在容差范围内，运动目标仍须满足标准限位。" : "运动学反馈异常，请查看诊断。"} ${state.kinematics_error.code}`;
+    } else if (state.teaching_active) {
+      hint = "拖拽示教中，电机保持力已释放。请支撑机械臂。";
+    } else if (stopping) {
+      hint = "停止请求已发送，等待控制器核验。";
+    } else if (launching) {
+      hint = "正在等待控制器受理。";
+    } else if (occupied) {
+      const action = {PAUSED:"已暂停", PAUSING:"本步到位后暂停", STOPPING:"正在停止"}[state.execution.status] ||
+        (state.execution.phase === "wait" ? "正在等待" : "执行中");
+      hint = `${state.execution.name || "当前任务"}${action}，控制权已占用。`;
     } else if (permitted) {
       hint = "机械臂已就绪。核对目标、速度与工作空间后执行运动。";
     } else if (state.task?.status === 1) {
@@ -180,6 +194,10 @@
       hint = "当前不可发送新运动，请检查使能、标定和控制许可。";
     }
     text("operatorHint", hint);
+    notice.hidden = !fault && !problem && !state?.teaching_active && !stopping &&
+      (!connected || fresh && (permitted || occupied || launching || state.task?.status === 1) &&
+      !state.read_only && !state.commissioning);
+    window.PiArmWorkspace.arrival(state, fresh);
     text(
       "consoleCalibration",
       fresh ? state.calibration_id || "未加载" : "等待新鲜状态",
@@ -190,7 +208,7 @@
     );
     text(
       "lastFeedbackTime",
-      fresh ? "状态更新 " + new Date().toLocaleTimeString() : "暂无新鲜反馈",
+      fresh ? "状态更新 " + new Date(lastStateAt).toLocaleTimeString() : "暂无新鲜反馈",
     );
     document.querySelectorAll("[data-overview-axis]").forEach((el) => {
       const i = Number(el.dataset.overviewAxis),
@@ -211,7 +229,7 @@
       el.classList.toggle("warn", usable && bounded && !packingNoise &&
         (q < bounds[0] - roundoff || q > bounds[1] + roundoff));
       el.querySelector(".joint-value>span").textContent = usable
-        ? q.toFixed(2)
+        ? window.PiArmWorkspace.deg(q)
         : "--";
       el.querySelector(".angle-track>span").style.left = usable && bounded
         ? `${Math.max(0, Math.min(100, 100 * (q - bounds[0]) / (bounds[1] - bounds[0])))}%`

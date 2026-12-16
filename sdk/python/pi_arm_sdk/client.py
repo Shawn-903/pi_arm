@@ -9,8 +9,10 @@ import uuid
 
 from websockets.sync.client import connect
 
-DEFAULT_JOINT_SPEED_DEG_S = 10.0
-DEFAULT_OUTPUT_SPEED_DEG_S = 10.0
+DEFAULT_JOINT_SPEED_DEG_S = 20.0
+DEFAULT_OUTPUT_SPEED_DEG_S = 20.0
+DEFAULT_LINEAR_SPEED_MM_S = 20.0
+DEFAULT_ORIENTATION_SPEED_DEG_S = 4.0
 
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
 
@@ -404,9 +406,9 @@ class Arm:
         position_mm,
         rpy_deg,
         *,
-        speed_mm_s=10.0,
+        speed_mm_s=DEFAULT_LINEAR_SPEED_MM_S,
         acceleration_mm_s2=20.0,
-        angular_speed_deg_s=2.0,
+        angular_speed_deg_s=DEFAULT_ORIENTATION_SPEED_DEG_S,
         angular_acceleration_deg_s2=5.0,
         output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S,
         wait=True,
@@ -444,7 +446,8 @@ class Arm:
         )
 
     def step_position(
-        self, axis, delta_mm, *, speed_mm_s=10.0, output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
+        self, axis, delta_mm, *, speed_mm_s=DEFAULT_LINEAR_SPEED_MM_S,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
     ):
         return self._motion(
             "step_move",
@@ -460,7 +463,8 @@ class Arm:
         )
 
     def step_orientation(
-        self, axis, delta_deg, *, speed_deg_s=2.0, output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
+        self, axis, delta_deg, *, speed_deg_s=DEFAULT_ORIENTATION_SPEED_DEG_S,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
     ):
         return self._motion(
             "step_move",
@@ -482,7 +486,7 @@ class Arm:
         motion="movej",
         speed_deg_s=None,
         acceleration_deg_s2=5.0,
-        speed_mm_s=10.0,
+        speed_mm_s=DEFAULT_LINEAR_SPEED_MM_S,
         acceleration_mm_s2=20.0,
         output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S,
         wait=True,
@@ -490,7 +494,7 @@ class Arm:
     ):
         motion = "move" if motion == "direct" else motion
         if speed_deg_s is None:
-            speed_deg_s = 2.0 if motion == "movel" else DEFAULT_JOINT_SPEED_DEG_S
+            speed_deg_s = DEFAULT_ORIENTATION_SPEED_DEG_S if motion == "movel" else DEFAULT_JOINT_SPEED_DEG_S
         parameters = (
             dict(max_speed=speed_deg_s)
             if motion == "move"

@@ -3,7 +3,7 @@ string[] joint_names
 float64[] positions
 float64 max_velocity
 float64 max_acceleration
-# Output-shaft speed ceiling, rad/s; zero selects 10 deg/s.
+# Output-shaft speed ceiling, rad/s; zero selects 20 deg/s.
 float64 max_output_velocity
 ---
 bool success

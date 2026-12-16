@@ -15,7 +15,7 @@ Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久�
 | [points.py](pi_arm_websocket/points.py) | 点位库、版本冲突校验、文件锁/fsync/原子替换 |
 | [frames.py](pi_arm_websocket/frames.py) | 同帧六关节的 URDF FK，包含 mimic、各关节坐标系与 tool0 |
 | [presets.py](pi_arm_websocket/presets.py) | 定义机械零位（打包姿态）的关节角，提供打包和零位运动目标及其可用状态 |
-| [motion_limits.py](pi_arm_websocket/motion_limits.py) | 关节速度和输出轴限速默认 10°/s，末端姿态角速度默认 5°/s |
+| [motion_limits.py](pi_arm_websocket/motion_limits.py) | 关节速度和输出轴限速默认 20°/s，直接请求 MoveL 时姿态角速度默认 10°/s，直线速度上限为 200 mm/s |
 | [websocket.launch.py](launch/websocket.launch.py) | 独立网关入口；整体运行通常用 bringup |
 
 默认 host `0.0.0.0`、port `8765`、推送周期 `100 ms`、状态超时 `1 s`、请求超时 `5 s`。其他参数包括 `hardware_type`、`read_only`、`commissioning`、`calibration_file`、`points_file`、`frame_model_file`、`joint_names`。

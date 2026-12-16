@@ -137,6 +137,14 @@ manager 用 `abs(J(0))` 作为线性插值段的保守速度界，并按协议�
 
 一组基础数据包含起点、小/中/较大角度和回到起点共五个样本。每个样本保存原始协议角、软件偏移、模型输出角、q、标定 ID，以及外部测得的总弯曲角、方向和负载。软件数据通过网页诊断导出，现场测量单独记录，按同一采样点对应保存。
 
+## 标定模型的回差补偿
+
+用启动参数 `cable_kinematics_file` 选择带 `cable_kinematics.backlash` 的标定文件。省略此段时沿用原有传动公式。切换时按打包参考重算软件偏置，保留标零文件。
+
+J3、J4、J5 各自设置 `half_gap_output_rad`（减速器输出轴半回差，弧度）和 `lower_deg`、`upper_deg`（关节总角，度）。区间外经 `fade_deg` 逐步减到零。J2 由 `shoulder_fade_start_deg` 增至 `shoulder_fade_end_deg` 时同步减小补偿，打包位归零。
+
+先扣除肩部联动，得到各轴自身的理论输出角 u。每次读取反馈时，将上次偏置加上 u 的变化量，限制在当前正负半回差内。发送目标时加上这一偏置，解算反馈时对同一关系求逆。重启后首帧偏置从零开始，预览不改变历史。
+
 ## 验证
 
 `test/test_cable_kinematics.cpp` 覆盖正反解、速度/Jacobian 有限差分、方向组合、腕部交换、定义域、奇异点和边界；`test/test_config_loader.cpp` 验证 YAML。执行方式见 [scripts](../../scripts/README.md)。

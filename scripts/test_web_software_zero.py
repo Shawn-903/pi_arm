@@ -20,7 +20,9 @@ def main():
         page.wait_for_function('lastState?.commissioning && lastState?.motor_test_permitted')
         assert page.evaluate('lastState.can_interface') == 'vcan0', 'virtual CAN only'
         before = page.evaluate('lastState.raw_protocol_positions_deg')
+        page.locator('#connectionToggle').click()
         page.locator('#viewRole').select_option('developer')
+        page.locator('#connectionToggle').click()
         page.locator('[data-view-target="commissioning"]').click()
         button = page.locator('#setZeroReference')
         assert button.is_disabled()

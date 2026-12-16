@@ -43,20 +43,47 @@ def main():
         assert page.locator('[data-view-target="diagnostics"]').is_hidden()
         page.locator('#connectBtn').click()
         page.wait_for_function('lastState?.robot_state === "READY"')
+        model = page.locator('#activeModel')
+        assert model.is_hidden()
+        real = dict(state, hardware_type='real', controller_instance_id='one',
+                    cable_profile=dict(name='identified.yaml', j2=True, backlash=True))
+        page.evaluate('s=>handleMessage(s)', real)
+        assert model.inner_text() == '回差模型 · J2 已补偿'
+        assert 'identified.yaml' in model.get_attribute('title')
+        real.update(controller_instance_id='two',
+                    cable_profile=dict(name='other.yaml', j2=False, backlash=False))
+        page.evaluate('s=>handleMessage(s)', real)
+        assert model.inner_text() == '绳索模型 · J2 未补偿'
+        assert 'identified.yaml' not in model.get_attribute('title')
+        del real['cable_profile']
+        page.evaluate('s=>handleMessage(s)', real)
+        assert model.inner_text() == '绳索解算正常'
+        page.evaluate('s=>handleMessage({...s,kinematics_valid:false})', real)
+        assert model.inner_text() == '绳索解算异常'
+        page.evaluate('s=>handleMessage({...s,calibrated:false})', real)
+        assert model.inner_text() == '绳索未标定'
+        page.evaluate('lastStateAt=Date.now()-2000;refreshControlGate()')
+        assert model.is_hidden() and model.get_attribute('title') == ''
+        page.evaluate('s=>handleMessage(s)', state)
+        assert model.is_hidden()
         page.evaluate('''s => {window.__fixture=s; window.__ticker=setInterval(()=>handleMessage(window.__fixture),200)}''',state)
         assert 'MOCK' in page.locator('#consoleMode').inner_text()
         assert page.locator('[data-overview-axis="1"] .joint-value>span').inner_text()=='35.00'
         assert page.locator('#movePackingPose').is_enabled()
         for width,height in [(1440,1000),(1024,768),(390,844)]:
             page.set_viewport_size(dict(width=width,height=height))
+            page.locator('#connectionToggle').click()
             page.locator('#viewRole').select_option('developer')
+            page.locator('#connectionToggle').click()
             for view in ('workbench','points','records','diagnostics','commissioning'):
                 page.locator(f'[data-view-target="{view}"]').click()
                 assert page.locator(f'[data-view-panel="{view}"]').is_visible()
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,view)
                 page.locator('#viewContent').scroll_into_view_if_needed()
                 assert page.locator('#globalStop').is_visible()
+            page.locator('#connectionToggle').click()
             page.locator('#viewRole').select_option('operator')
+            page.locator('#connectionToggle').click()
             assert page.locator('[data-view-panel="workbench"]').is_visible()
             assert page.locator('[data-view-target="diagnostics"]').is_hidden()
         assert sent==[], 'Navigation must not emit robot commands'
@@ -105,6 +132,7 @@ def main():
         page.evaluate('s=>handleMessage({...s,read_only:true,control_permitted:false})',state)
         assert page.locator('#globalStop').is_disabled()
         assert page.locator('#rebootMotorBtn').is_disabled()
+        page.locator('#connectionToggle').click()
         page.locator('#disconnectBtn').click()
         page.wait_for_function('connectionState === "closed"')
         assert page.locator('#globalStop').is_disabled()

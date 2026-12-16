@@ -23,6 +23,45 @@
   filter.add(new Option('全部类型', '')); filter.add(new Option('关节点位', 'joint')); filter.add(new Option('末端位姿', 'cartesian'));
   const searchBar = document.createElement('div'); searchBar.className = 'point-searchbar'; searchBar.append(search, filter);
   $('pointList').before(searchBar); search.addEventListener('input', render); filter.addEventListener('change', render);
+  const selected = new Set();
+  const groups = document.createElement('select');
+  groups.setAttribute('aria-label','筛选本机分组');
+  searchBar.append(groups);
+  groups.onchange = render;
+  const batch = document.createElement('div');
+  batch.className = 'point-batch';
+  batch.innerHTML = `<label><input id="pointAll" type="checkbox"> 本页全选</label>
+    <input id="groupName" maxlength="32" placeholder="本机分组名" aria-label="本机分组名">
+    <button id="setGroup">设分组</button><button id="unsetGroup">移出组</button>
+    <button id="exportSelected">导出所选</button>`;
+  searchBar.after(batch);
+  const storageKey=()=> 'pi-arm.groups.' + $('wsUrl').value + '.' + state?.hardware_type;
+  function groupMap() {
+    try { return JSON.parse(localStorage.getItem(storageKey())||'{}'); } catch { return {}; }
+  }
+  function groupSelection(name) {
+    try {
+      const saved = groupMap();
+      for (const id of selected) {
+        if (name) saved[id] = name;
+        else delete saved[id];
+      }
+      localStorage.setItem(storageKey(),JSON.stringify(saved));
+      groups.value='';
+      selected.clear();
+      render();
+    } catch {status('无法在此浏览器保存分组。',true);}
+  }
+  $('setGroup').onclick = () => {
+    const name = $('groupName').value.trim();
+    if (!name) return $('groupName').focus();
+    groupSelection(name);
+  };
+  $('unsetGroup').onclick = () => groupSelection('');
+  const closeEditor = () => {
+    $('pointSidebar').querySelector('dialog')?.remove();
+    document.querySelector('.point-entry').hidden = false;
+  };
   const importer = document.createElement('input'); importer.type = 'file'; importer.accept = '.json,application/json'; importer.id = 'pointImport';
   const importLabel = document.createElement('label'); importLabel.className = 'file-label'; importLabel.textContent = '导入 JSON'; importer.setAttribute('aria-label', '导入点位 JSON'); importLabel.append(importer);
   const conflict = document.createElement('select'); conflict.id = 'pointConflict'; conflict.setAttribute('aria-label','导入冲突处理');
@@ -74,14 +113,43 @@
     $("pointCount").textContent =
       `${library.points.length} 个点位 · 版本 ${library.revision}`;
     $("pointList").replaceChildren();
-    const visible = library.points.filter(point => (!filter.value || point.kind === filter.value) &&
+    const saved = groupMap(), previous = groups.value;
+    const names = [...new Set(library.points.map(p=>saved[p.id]).filter(Boolean))].sort();
+    groups.replaceChildren(new Option('全部分组',''),...names.map(n=>new Option(n,n)));
+    groups.value = names.includes(previous) ? previous : '';
+    const visible = library.points.filter(point => (!groups.value || saved[point.id]===groups.value) && (!filter.value || point.kind === filter.value) &&
       (!search.value || (point.name+' '+(point.note||'')).toLowerCase().includes(search.value.toLowerCase())));
+    for (const id of selected) if (!visible.some(point=>point.id===id)) selected.delete(id);
+    const selectedCount = () => {
+      $('pointAll').checked = !!visible.length && selected.size === visible.length;
+      $('pointAll').indeterminate = !!selected.size && selected.size !== visible.length;
+      $('pointAll').disabled = busy || !visible.length;
+      $('setGroup').disabled = $('unsetGroup').disabled = $('exportSelected').disabled = busy || !selected.size;
+      $('exportSelected').textContent = selected.size ? `导出所选 (${selected.size})` : '导出所选';
+    };
+    $('pointAll').onchange = () => {
+      for (const point of visible) {
+        if ($('pointAll').checked) selected.add(point.id);
+        else selected.delete(point.id);
+      }
+      render();
+    };
+    selectedCount();
     if (!visible.length) {
       const empty = document.createElement("p");
       empty.className = "point-empty";
       empty.textContent = library.points.length ? '没有匹配的点位，请调整筛选条件。' : '尚无点位。录入目标，或在机械臂静止后记录反馈。';
       $("pointList").append(empty);
     }
+    const head = document.createElement('div');
+    head.className = 'point-columns';
+    const columns = ['名称','J1 / X','J2 / Y','J3 / Z','J4 / RX','J5 / RY','J6 / RZ'];
+    for (const name of columns) {
+      const label = document.createElement('span');
+      label.textContent=name;
+      head.append(label);
+    }
+    $('pointList').append(head);
     for (const point of visible) {
       const row = document.createElement("article");
       row.className = "point-card";
@@ -93,9 +161,24 @@
       meta.textContent = `${point.kind === "joint" ? "六关节" : "笛卡尔"} · ${unitLabel} · ${{ manual: "手动录入", feedback: "反馈示教", model: "模型目标" }[point.source] || point.source} · ${new Date(point.created_at).toLocaleString()}`;
       const values = document.createElement("p");
       values.className = "point-vector";
-      values.textContent = point.values.map(fmt).join(" / ");
+      point.values.forEach((v,i) => {
+        const cell = document.createElement('span');
+        cell.textContent = Math.abs(v)<0.0005?'0.000':fmt(v);
+        cell.dataset.label = point.kind==='joint'?'J'+(i+1):cartAxes[i];
+        cell.title=cell.dataset.label+'  '+v+' '+(point.kind==='cartesian'&&i<3?'mm':'°');
+        values.append(cell);
+      });
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.setAttribute('aria-label','选中 '+point.name);
+      check.checked = selected.has(point.id);
+      check.onchange = () => {
+        if (check.checked) selected.add(point.id);
+        else selected.delete(point.id);
+        selectedCount();
+      };
       const note = document.createElement("p");
-      note.textContent = point.note || "无备注";
+      note.textContent = [saved[point.id],point.note].filter(Boolean).join(" · ");
       const buttons = document.createElement("div");
       buttons.className = "point-actions";
       const load = document.createElement("button");
@@ -109,7 +192,7 @@
       remove.dataset.pointAction = "delete";
       remove.className = "btn-secondary";
       remove.disabled = !available || busy;
-      remove.addEventListener("click", () => { if (confirm(`删除点位「${point.name}」？已保存程序中的引用可能失效。`))
+      remove.addEventListener("click", async () => { const version=library.revision; if (await window.PiArmWorkspace.confirm(`删除点位「${point.name}」？已保存程序中的引用可能失效。`,"删除点位") && version===library.revision)
         request("point_delete", { id: point.id }, `已删除 ${point.name}`); });
       const edit=document.createElement('button'); edit.textContent='修改'; edit.dataset.pointAction='edit'; edit.disabled=!available||busy;
       edit.onclick=async()=>{
@@ -120,30 +203,64 @@
           if(!original)throw Error('点位已删除，请刷新列表');
           library=archive;
         } catch(error) {status(error.message,true);return;}
-        const dialog=document.createElement('dialog');dialog.className='point-edit-dialog';
-        const title=document.createElement('h3');title.textContent='修改点位';dialog.append(title);
-        const fields={};for(const [key,label,value]of [['name','名称',original.name],['note','备注',original.note||''],['values','六个数值（逗号分隔）',original.values.join(', ')]]){
-          const row=document.createElement('label');row.textContent=label;const input=document.createElement('input');input.value=value;fields[key]=input;row.append(input);dialog.append(row);
+        closeEditor();
+        const version=library.revision;
+        const dialog=document.createElement('dialog');
+        dialog.className='point-edit-dialog';
+        dialog.setAttribute('aria-label','修改点位');
+        const title=document.createElement('h3');
+        title.textContent='修改点位';
+        dialog.append(title);
+        function addField(host, name, value, numeric=false) {
+          const label=document.createElement('label');
+          label.textContent=name;
+          const input=document.createElement('input');
+          if (numeric) { input.type='number';input.step='any'; }
+          input.value=value;
+          label.append(input);
+          host.append(label);
+          return input;
         }
-        const errorText=document.createElement('p');errorText.className='field-error';errorText.setAttribute('role','alert');fields.name.after(errorText);
-        const save=document.createElement('button');save.textContent='保存修改';save.onclick=async()=>{
-          const params={id:point.id,name:fields.name.value,note:fields.note.value};
-          if(fields.values.value!==original.values.join(', ')){
-            const values=fields.values.value.split(',').map(v=>v.trim());if(values.length!==6||values.some(v=>!v||!Number.isFinite(Number(v)))){fields.values.setCustomValidity('请填写六个有限数字');fields.values.reportValidity();return;}params.values=values.map(Number);
-          }
+        const name=addField(dialog,'名称',original.name);
+        const memo=addField(dialog,'备注',original.note||'');
+        const grid=document.createElement('div');
+        grid.className='point-edit-grid';
+        const coords=original.values.map((v,i)=>addField(grid,original.kind==='joint' ?
+          `J${i+1} (°)` : cartAxes[i]+(i<3?' (mm)':' (°)'),v,true));
+        const errorText=document.createElement('p');
+        errorText.className='field-error';
+        errorText.setAttribute('role','alert');
+        const save=document.createElement('button');
+        save.textContent='保存修改';
+        save.className='btn-primary';
+        save.onclick=async()=>{
+          const params={id:point.id,name:name.value.trim(),note:memo.value};
+          if (!params.name) {errorText.textContent='请填写名称';name.focus();return;}
+          if (version!==library.revision) {errorText.textContent='点位列表已更新，请重新打开。';return;}
+          const invalid=coords.find(input=>!finite(input.valueAsNumber));
+          if(invalid) {errorText.textContent='请填写六个有效数值';invalid.focus();return;}
+          const values=coords.map(input=>input.valueAsNumber);
+          if(values.some((v,i)=>v!==original.values[i])) params.values=values;
           save.disabled=true;
           const saved=await request('point_update',params,'点位已更新');
           save.disabled=false;
-          if(saved){dialog.close();dialog.remove();}
-          else{errorText.textContent=$('pointStatus').textContent;fields.name.focus();}
+          if(saved && dialog.isConnected) closeEditor();
+          else errorText.textContent=$('pointStatus').textContent;
         };
-        const cancel=document.createElement('button');cancel.textContent='取消';cancel.onclick=()=>{dialog.close();dialog.remove();};dialog.append(save,cancel);document.body.append(dialog);dialog.showModal();
+        const cancel=document.createElement('button');
+        cancel.textContent='取消';
+        cancel.onclick=closeEditor;
+        dialog.append(grid,errorText,save,cancel);
+        document.querySelector('.point-entry').hidden=true;
+        $('pointSidebar').append(dialog);
+        dialog.show();
+        name.focus();
       };
       const detail=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('pre');summary.textContent='详情与来源';
       body.textContent=`编号：${point.id}\n版本：${point.revision||1}\n运行模式：${point.hardware_type}\n坐标：${point.base_frame} → ${point.tool_frame}\n单位：${point.units}\n模型：${point.model_id}\n参考：${point.calibration_id||'未记录'}\n创建：${point.created_at||'未记录'}\n修改：${point.updated_at||'未修改'}${point.imported_at?'\n导入：'+point.imported_at:''}`;
       detail.append(summary,body);
       buttons.append(load, edit, remove);
-      row.append(title, meta, values, note, buttons);
+      row.append(check,title, meta, values, note, buttons);
       row.append(detail);
       $("pointList").append(row);
     }
@@ -254,6 +371,7 @@
     return row;
   });
   window.PiArmTeaching = {
+    closeEditor,
     refresh(next, gate) {
       state = next;
       fresh = Boolean(gate.fresh);
@@ -273,6 +391,8 @@
         : "反馈过期、未连接或解算无效；不显示旧姿态为当前姿态";
       const changed = available !== connectedBefore;
       if (changed) {
+        closeEditor();
+        selected.clear();
         connectedBefore = available;
         ++generation;
         busy = false;
@@ -289,6 +409,15 @@
   $("capturePoint").addEventListener("click", () => save("feedback"));
   $("saveModelPoint").addEventListener("click", () => save("model"));
   $("refreshPoints").addEventListener("click", () => request("point_list"));
+  $('exportSelected').onclick=async()=>{
+    const ids = new Set(selected);
+    try {
+      const doc = JSON.parse((await window.PiArmControl.library('point_export')).content);
+      doc.points=doc.points.filter(p=>ids.has(p.id));
+      if (!doc.points.length) throw Error('请选择可用点位');
+      window.PiArmPrograms.download(JSON.stringify(doc,null,2),'pi-arm-selected.json');
+    } catch(e){status(e.message,true);}
+  };
   $("exportPoints").addEventListener("click", async () => {
     let content;
     try { content = (await window.PiArmControl.library('point_export')).content; }
@@ -311,7 +440,7 @@
       const params={document,conflict:conflict.value,revision:library.revision,commit:false};
       const check=await window.PiArmControl.library('point_import',params);
       status(`预检通过：新增 ${check.added}，更新 ${check.updated}，跳过 ${check.skipped}`);
-      if(confirm(`导入预检通过：新增 ${check.added}，更新 ${check.updated}，跳过 ${check.skipped}。提交整批点位？`)){
+      if(await window.PiArmWorkspace.confirm(`导入预检通过，新增 ${check.added}，更新 ${check.updated}，跳过 ${check.skipped}。`,"导入点位")){
         library=await window.PiArmControl.library('point_import',{...params,revision:check.revision,commit:true});render();controls();status('点位已整批导入');
       }
     }catch(error){status(error.message,true);}finally{importer.value='';}

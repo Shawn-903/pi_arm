@@ -68,9 +68,9 @@ def main():
         print('PASS virtual Cartesian LIN via webpage, base_link/tool0', flush=True)
         # Drag-teaching switches must retain the pose and block normal commands.
         held = page.evaluate('lastState.current_joint_angles')
-        page.once('dialog', lambda d: d.accept())
         page.locator('#teachTab-drag').click()
         page.locator('#dragTeachingBtn').click()
+        page.locator('#acceptAction').click()
         page.wait_for_function('lastState.teaching_active && !lastState.control_permitted')
         assert page.locator('#multiMoveBtn').is_disabled()
         assert page.locator('[data-cmd="enable_motor"][data-motor-id="0"]').is_disabled()

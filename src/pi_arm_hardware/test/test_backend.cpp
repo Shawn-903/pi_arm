@@ -33,7 +33,7 @@ pi_arm_hardware::BackendConfig make_config()
   // In production these limits are filled from the URDF by the hardware plugin.
   config.joint_lower_limits_rad.assign(motor_ids.size(), -3.14);
   config.joint_upper_limits_rad.assign(motor_ids.size(), 3.14);
-  config.joint_velocity_limits_rad_s.assign(motor_ids.size(), 0.17453292519943295);
+  config.joint_velocity_limits_rad_s.assign(motor_ids.size(), 0.3490658503988659);
   return config;
 }
 
@@ -91,12 +91,22 @@ TEST(MockBackend, ClampsVelocityAboveLimit)
   ASSERT_TRUE(
     backend.manage(pi_arm_can::ManagementOperation::MOTOR_RUN, 0).success);
   const std::vector<double> positions{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  const std::vector<double> velocities{0.2, 0.0, 0.0, 0.0, 0.0, 0.0};
+  const std::vector<double> velocities{0.4, 0.0, 0.0, 0.0, 0.0, 0.0};
   ASSERT_TRUE(backend.write(positions, velocities));
 
   ASSERT_TRUE(backend.read(sample));
-  EXPECT_NEAR(sample.velocities_rad_s[0], 0.17453292519943295, 1e-9);
+  EXPECT_NEAR(sample.velocities_rad_s[0], 0.3490658503988659, 1e-9);
   EXPECT_TRUE(sample.in_motion[0]);
+}
+
+TEST(MockBackend, AcceptsOutputSpeedAtLimitAndRejectsExcess)
+{
+  pi_arm_hardware::MockBackend backend(make_config());
+  backend.configure();
+  backend.activate();
+  EXPECT_FALSE(backend.set_motion_armed(true, 1U, 0.349066).success);
+  EXPECT_TRUE(backend.set_motion_armed(true, 2U, 0.3490658503988659).success);
+  EXPECT_TRUE(backend.set_motion_armed(false, 2U).success);
 }
 
 TEST(MockBackend, SoftStopHoldsCurrentPoseAgainstOldControllerWrites)

@@ -225,7 +225,7 @@ def main():
         try:
             verify_unsettled_hold(emulator, executable, calibration)
             print('CASE: normal wire speed ceiling, low-speed fallback and tolerant start projection')
-            for cap in (5.0, 10.0, .2, 1.5):
+            for cap in (5.0, 10.0, 20.0, .2, 1.5):
                 emulator.reset()
                 with backend(executable, calibration) as p:
                     command(p, f'write_speed {cap}')
@@ -239,7 +239,7 @@ def main():
 
             emulator.reset()
             with backend(executable, calibration) as p:
-                command(p, 'write_speed 10.001', ok=False)
+                command(p, 'write_speed 20.001', ok=False)
                 assert not emulator.frames_for(0xa4), 'over-limit request emitted A4'
 
             print('CASE: feedback allowance preserves measured angles, command bounds stay strict')
@@ -592,11 +592,11 @@ def main():
                 print(f'CASE: CAN {motor} output step 5 deg at 1 deg/s, ratio {ratio}')
                 emulator.reset(dynamic=True)
                 with backend(executable, calibration, True) as p:
-                    for delta, speed in [(5.01, 1), (-5.01, 1), (5, 10.01)]:
+                    for delta, speed in [(5.01, 1), (-5.01, 1), (5, 20.01)]:
                         command(p, f'motor {motor} {delta} {speed}', ok=False)
                     # Enlarging raw motor tests does not enlarge joint requests.
                     command(p, 'joint 1 .51 .2', ok=False)
-                    command(p, 'joint 1 .1 10.01', ok=False)
+                    command(p, 'joint 1 .1 20.01', ok=False)
                     assert not emulator.frames_for(0xa4)
                     command(p, f'motor {motor} {sign*5} 1')
                     settle(p, attempts=80)  # Heartbeat stays alive during the 5-second move.
@@ -612,14 +612,14 @@ def main():
 
             # Both commissioning spaces accept the default and upper boundary.
             for space, axis in [('motor', 4), ('joint', 1)]:
-                for speed in (5, 10):
+                for speed in (5, 10, 20):
                     emulator.reset(dynamic=True)
                     with backend(executable, calibration, True) as p:
                         command(p, f'{space} {axis} .1 {speed}')
                         settle(p)
                         frames = emulator.frames_for(0xa4)
                         assert frames
-                        assert all(1 <= struct.unpack('<H', data[2:4])[0] <= 10*(36 if motor <= 3 else 6)
+                        assert all(1 <= struct.unpack('<H', data[2:4])[0] <= 20*(36 if motor <= 3 else 6)
                                    for motor, data in frames)
 
             for sign in (1, -1):

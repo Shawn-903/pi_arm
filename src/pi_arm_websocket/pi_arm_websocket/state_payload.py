@@ -127,6 +127,13 @@ def robot_state_payload(state: RobotState | None) -> dict[str, Any]:
     body["joint_fresh"] = list(state.hardware.fresh) if state else []
     body["joint_ages_sec"] = list(state.hardware.ages_sec) if state else []
     body['controller_instance_id'] = state.controller_instance_id if state else ''
+    # 监测模式以及旧版控制器没有模型信息。标定 ID 不包含 J2 的开关状态。
+    name = getattr(state, "cable_model_name", "")
+    body["cable_profile"] = {
+        "name": name,
+        "j2": state.j2_compensation_enabled,
+        "backlash": state.backlash_compensation_enabled,
+    } if name and body["controller_instance_id"] else None
     body["hold_error"] = getattr(state, "hold_error", "")
     return body
 

@@ -29,15 +29,15 @@ def motion():
 
 
 @pytest.mark.parametrize("command,params,speed", [
-    ("step_move", dict(space="joint", axis=1, delta=-1), 10),
+    ("step_move", dict(space="joint", axis=1, delta=-1), 20),
     ("step_move", dict(space="joint", axis=1, delta=-1, max_speed=3, output_speed_limit=4), 3),
-    ("motor_move", dict(joint_id=2, target_angle=99.69901042), 10),
+    ("motor_move", dict(joint_id=2, target_angle=99.69901042), 20),
 ])
 def test_joint_command_sends_only_selected_axis(motion, command, params, speed):
     adapter, feedback = motion
     resolved = asyncio.run(adapter.resolve(command, params))
     assert resolved["type"] == "motor_move"
-    output_speed = params.get("output_speed_limit", 10)
+    output_speed = params.get("output_speed_limit", 20)
     assert resolved["params"] == pytest.approx(dict(
         joint_id=2, target_angle=99.69901042, max_speed=speed, output_speed_limit=output_speed))
     feedback.positions[1] = 0.0  # A later sample cannot change an accepted step.
@@ -98,7 +98,9 @@ def test_saved_targets_follow_current_model_without_changing_source(motion):
     frozen = asyncio.run(adapter.freeze(rows))
     sdk = asyncio.run(adapter.resolve("move_to_point", dict(point="A", motion="movej")))
     assert frozen[0]["params"]["targets"] == sdk["params"]["target"] == joint["values"]
-    assert frozen[1]["params"]["target"] == pose["values"]
+    assert frozen[0]["params"]["max_speed"] == sdk["params"]["vel"] == 20
+    assert frozen[1]["params"] == dict(target=pose["values"], linear_vel=20, linear_acc=20,
+                                       angular_vel=4, angular_acc=5, output_speed_limit=20)
     assert sdk["point_snapshot"]["calibration_id"] == "old-calibration"
     assert frozen[0]["point_snapshot"]["model_id"] == "old-model"
     for override in (dict(hardware_type="real"), dict(joint_names=joint["joint_names"][::-1])):

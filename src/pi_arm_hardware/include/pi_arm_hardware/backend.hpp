@@ -21,6 +21,8 @@
 namespace pi_arm_hardware
 {
 
+inline constexpr double kMaxOutputSpeedRadS = 0.3490658503988659;  // 20°/s
+
 struct BackendConfig
 {
   std::string can_interface{"can0"};
@@ -173,7 +175,6 @@ private:
   std::mutex motion_mutex_;
   std::mutex feedback_mutex_;
   pi_arm_transmission::Vector6 recovery_start_{};
-  static constexpr double kMaxOutputSpeedRadS = 0.17453292519943295;  // 10°/s
   double output_speed_limit_rad_s_{kMaxOutputSpeedRadS};
   bool normal_motion_sent_{false};
   // 记录已应答的保持轴。停稳核验结果由 stop_hold_failure_ 单独记录。
@@ -205,7 +206,7 @@ private:
   std::array<MotionDetector, 6> joint_motion_detectors_;
   pi_arm_transmission::CableKinematics kinematics_;
   std::unique_ptr<const pi_arm_transmission::J2Prediction> j2_;
-  pi_arm_transmission::CableMotion::History j2_history_;
+  pi_arm_transmission::CableMotion::History motion_history_;
   CalibrationResult calibration_;
   std::atomic_bool reboot_reference_uncertain_{false};
   pi_arm_transmission::Vector6 last_joint_positions_rad_{};

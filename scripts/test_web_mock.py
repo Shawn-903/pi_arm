@@ -66,7 +66,7 @@ def main():
         page.locator("#multiSpeed").fill("1")
         print("PASS multi joint and empty input rejection", flush=True)
 
-        assert page.locator('#outputSpeedLimit').input_value() == '10'
+        assert page.locator('#outputSpeedLimit').input_value() == '20'
         page.locator('#outputSpeedLimit').fill('0.5')
         page.locator('[data-tab="outputControlCard"]').click()
         page.locator('#copyOutputTargets').click()
@@ -118,6 +118,7 @@ def main():
             refreshControlGate();
             return document.querySelector('[data-action="move"]').disabled;
         }""")
+        page.locator('#connectionToggle').click()
         page.locator("#disconnectBtn").click()
         page.wait_for_function('connectionState === "closed"')
         assert page.locator('[data-action="move"][data-joint-id="1"]').is_disabled()

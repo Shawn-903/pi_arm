@@ -3,6 +3,7 @@ import json
 
 from pi_arm_interfaces.msg import RobotState
 from pi_arm_websocket.gateway import WebSocketGateway
+from pi_arm_websocket.state_payload import robot_state_payload
 
 
 class _Bridge:
@@ -74,6 +75,21 @@ def test_state_payload_separates_joint_and_motor_enabled_fields():
     assert payload["raw_protocol_positions_deg"] == [1.0] * 6
     assert payload["model_output_positions_rad"] == [0.3] * 6
     assert payload["kinematics_error"]["code"] == "NONE"
+
+
+def test_cable_profile_follows_live_controller_even_with_same_calibration():
+    state = RobotState(controller_instance_id="one", cable_model_name="measured.yaml",
+                       j2_compensation_enabled=True, backlash_compensation_enabled=True)
+    state.hardware.calibration_id = "same"
+    first = robot_state_payload(state)
+    assert first["cable_profile"] == {"name": "measured.yaml", "j2": True, "backlash": True}
+    state.controller_instance_id = "two"
+    state.j2_compensation_enabled = False
+    assert robot_state_payload(state)["cable_profile"]["j2"] is False
+    assert first["cable_profile"]["j2"] is True
+    state.cable_model_name = ""
+    assert robot_state_payload(state)["cable_profile"] is None
+    assert robot_state_payload(None)["cable_profile"] is None
 
 
 def test_nonfinite_feedback_is_valid_browser_json():

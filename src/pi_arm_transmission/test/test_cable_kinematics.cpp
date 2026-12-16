@@ -1,4 +1,5 @@
 #include "pi_arm_transmission/cable_kinematics.hpp"
+#include "pi_arm_transmission/cable_motion.hpp"
 
 #include <gtest/gtest.h>
 
@@ -64,6 +65,52 @@ TEST(CableKinematics, RejectsInvalidAndIncompatibleParameters)
   EXPECT_THROW(
     pi_arm_transmission::CableKinematics kinematics(invalid_output_limit),
     std::invalid_argument);
+}
+
+TEST(CableMotion, ShoulderTravelDoesNotReverseWristTakeUp)
+{
+  using namespace pi_arm_transmission;
+  auto config = parameters();
+  config.swap_wrist_channels = true;
+  config.output_directions = {1, 1, -1, -1, 1, -1};
+  Matrix6 jac{};
+  ASSERT_TRUE(CableKinematics(config).jacobian({}, jac));
+  for (size_t i = 0; i < 3; ++i) {
+    const auto m = std::array<size_t, 3>{2, 4, 3}[i];
+    config.backlash[i] = {m, jac[m][1], .01, -1., 1., .1, 1.7, .1};
+  }
+  const CableKinematics cable(config);
+  CableMotion::History h{};
+  Vector6 q{}, out{}, back{}, next{}, ideal{};
+  for (const double x : {0., .12, .118, .08, -.12, .20, .20}) {
+    q[2] = q[3] = q[4] = x;
+    CableMotion motion(cable, nullptr, h);
+    ASSERT_TRUE(motion.joint_to_output_position(q, out));
+    h = motion.observed(out);
+    ASSERT_TRUE(CableMotion(cable, nullptr, h).output_to_joint_position(out, back));
+    const auto copy = motion.from_feedback(out, back);
+    ASSERT_TRUE(CableMotion(cable, nullptr, copy).joint_to_output_position(q, next));
+    for (size_t j = 0; j < 6; ++j) {
+      EXPECT_NEAR(q[j], back[j], 1e-10);
+      EXPECT_NEAR(out[j], next[j], 1e-10);
+    }
+    if (x == .118) {
+      EXPECT_GT(h.take_up[1].bias, 0);
+      EXPECT_LT(h.take_up[1].bias, .01);
+    }
+  }
+  for (const double shoulder : {.3, -.3, .3, 1.7}) {
+    q[1] = shoulder;
+    CableMotion motion(cable, nullptr, h);
+    ASSERT_TRUE(motion.joint_to_output_position(q, out));
+    ASSERT_TRUE(cable.joint_to_output_position(q, ideal));
+    h = motion.observed(out);
+    for (const auto & band : config.backlash) {
+      const double expected = shoulder == 1.7 ? 0. : (band.motor == 4 ? .01 : -.01);
+      EXPECT_NEAR(out[band.motor] - ideal[band.motor], expected, 1e-10);
+    }
+    EXPECT_DOUBLE_EQ(out[5], ideal[5]);
+  }
 }
 
 TEST(CableKinematics, DetectsInternalWristExtremaInBothDirections)

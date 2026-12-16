@@ -2,13 +2,13 @@
 
 import math
 
-DEFAULT_ANGULAR_SPEED_DEG_S = 10.0
-DEFAULT_ORIENTATION_SPEED_DEG_S = 5.0
-MAX_ANGULAR_SPEED_DEG_S = 10.0
+MAX_ANGULAR_SPEED_DEG_S = 20.0
+DEFAULT_ANGULAR_SPEED_DEG_S = MAX_ANGULAR_SPEED_DEG_S
+DEFAULT_ORIENTATION_SPEED_DEG_S = 10.0
 JOINT_ROUNDOFF_DEG = math.degrees(1e-9)
 HOLD_TOLERANCE_DEG = 0.5
 MOVEL_LIMITS = {
-    "linear_vel": (100.0, "mm/s"),
+    "linear_vel": (200.0, "mm/s"),
     "linear_acc": (200.0, "mm/s²"),
     "angular_acc": (20.0, "°/s²"),
 }
