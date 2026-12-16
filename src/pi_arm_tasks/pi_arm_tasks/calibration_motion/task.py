@@ -15,10 +15,12 @@ from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 
+from pi_arm_websocket.motion_limits import DEFAULT_ANGULAR_SPEED_DEG_S
+
 from .plan import JOINT_NAMES, finite_number, validate_poses
 
 
-DEFAULT_SPEED_RAD_S = math.radians(5)
+DEFAULT_SPEED_RAD_S = math.radians(DEFAULT_ANGULAR_SPEED_DEG_S)
 
 
 class CalibrationMotionError(RuntimeError):

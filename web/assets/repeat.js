@@ -99,7 +99,7 @@
         output_speed_limit: output_speed
       };
       const program = {
-        schema_version: 1,
+        schema_version: 2,
         kind: 'ab',
         name: trial ? 'A/B 五轮试跑' : 'A/B 重复定位',
         ab_config: {

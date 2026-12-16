@@ -11,7 +11,8 @@ from pi_arm_interfaces.srv import AxisTest, ManageMotor, StopMotion, PreviewMoti
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .motion_limits import (
-    DEFAULT_ANGULAR_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S, check_movel_parameter, check_trajectory_duration,
+    DEFAULT_ANGULAR_SPEED_DEG_S, DEFAULT_ORIENTATION_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S,
+    check_movel_parameter, check_trajectory_duration,
 )
 from .points import dispatch_points
 from .presets import PosePresets, JOINT_NAMES, PRESET_JOINT_SPEED_DEG_S
@@ -237,7 +238,7 @@ class CommandGateway:
             if mode == "lin":
                 request.max_linear_velocity = self._movel_parameter(params, "linear_vel") / 1000.0
                 request.max_linear_acceleration = self._movel_parameter(params, "linear_acc") / 1000.0
-                request.max_angular_velocity = self._angular_speed(params, "angular_vel") * DEG_TO_RAD
+                request.max_angular_velocity = self._angular_speed(params, "angular_vel", DEFAULT_ORIENTATION_SPEED_DEG_S) * DEG_TO_RAD
         result = await self.bridge.call_service("preview_motion", request)
         pose = result.target_pose
         rpy = rpy_from_quaternion(pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w)
@@ -324,7 +325,7 @@ class CommandGateway:
         target = required_vector(params, "target", 6)
         linear_velocity = self._movel_parameter(params, "linear_vel")
         linear_acceleration = self._movel_parameter(params, "linear_acc")
-        angular_velocity = self._angular_speed(params, "angular_vel")
+        angular_velocity = self._angular_speed(params, "angular_vel", DEFAULT_ORIENTATION_SPEED_DEG_S)
         angular_acceleration = self._movel_parameter(params, "angular_acc")
         pose = PoseStamped()
         pose.header.frame_id = "base_link"

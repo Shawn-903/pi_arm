@@ -5,7 +5,7 @@
 ## 文件
 
 - [urdf/pi_arm.urdf.xacro](urdf/pi_arm.urdf.xacro)：机械结构、mimic、tool0、硬件插件参数。
-- [config/cable_kinematics.yaml](config/cable_kinematics.yaml)：model_version 3 的绳索几何、方向、耦合与输出轴包络。
+- [config/cable_kinematics.yaml](config/cable_kinematics.yaml)：model_version 4 的绳索几何、方向、耦合与输出轴包络。
 - `meshes/`：原始 STL；模型导出脚本无损压缩并写入 SHA-256 清单。
 - [launch/display.launch.py](launch/display.launch.py)：joint_state_publisher_gui + robot_state_publisher/RViz 的离线关节显示。
 
@@ -15,16 +15,16 @@ Xacro 参数包括 `backend`（默认 mock）、`can_interface`、`bitrate`、`c
 
 | 网页 | 主动 ROS joint | 标准关节范围 | 机械随动 joint |
 | --- | --- | --- | --- |
-| J1 | joint_01 | ±180° | 无 |
-| J2 | joint_02 | ±100.7° | 无 |
-| J3 | joint_04 | ±85.6° | joint_03 = joint_04 |
-| J4 | joint_05 | ±30° | joint_08 = −joint_05 |
-| J5 | joint_06 | ±60° | joint_07 = joint_06 |
-| J6 | joint_09 | ±180° | 无 |
+| J1 | joint_01 | ±181° | 无 |
+| J2 | joint_02 | ±101.7° | 无 |
+| J3 | joint_04 | ±172.2° | joint_03 = J3/2 |
+| J4 | joint_05 | ±61° | joint_08 = −J4/2 |
+| J5 | joint_06 | ±121° | joint_07 = J5/2 |
+| J6 | joint_09 | ±181° | 无 |
 
 URDF `origin` 定义关节角为 0 时相对父坐标系的位姿，`axis` 定义关节在局部坐标系中的转轴。`visual` 设置显示网格，`collision` 设置碰撞形状。基座坐标系为 `base_link`，控制点 `tool0` 位于法兰中心。
 
-mimic 表示随动关节：它的角度由另一关节按指定比例和偏移计算。整段机构姿态由主动关节和随动关节共同决定；腕部总弯曲角的计算见 [transmission](../pi_arm_transmission/README.md#腕部实机核验)。
+J3、J4、J5 的主动 ROS 关节保存两级总角。同轴随动关节的名称以 `_half` 结尾，角度取总角的 −1/2，所在实体连杆的净转角为总角的 1/2。另一转轴按表中局部轴方向随动。腕部总弯曲角的计算见 [transmission](../pi_arm_transmission/README.md#腕部实机核验)。
 
 电机安装方向、减速比和绳索通道的配置方法见 [硬件配置](../pi_arm_hardware/config/README.md)。
 

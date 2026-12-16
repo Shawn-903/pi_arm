@@ -39,7 +39,7 @@ ros2 run pi_arm_tasks pi_arm_calibration_motion \
   --output /tmp/calibration-samples.jsonl
 ```
 
-`--speed-deg-s` 设置关节速度，`--output-speed-deg-s` 设置输出轴速度上限，两者默认 5°/s。`--motion-timeout-sec` 设置每个姿态的运动等待上限，默认 180 秒。结果文件使用新路径，已有文件会保留。
+`--speed-deg-s` 设置关节速度，`--output-speed-deg-s` 设置输出轴速度上限，两者默认 10°/s。`--motion-timeout-sec` 设置每个姿态的运动等待上限，默认 180 秒。结果文件使用新路径，已有文件会保留。
 
 每个点按“运动 → 到位核验 → 停留 → 记录”执行。全部完成后保持最后位置，命令返回采样点数和结果文件路径。`Ctrl+C` 或 SIGTERM 会结束后续采样并请求停止；运动失败、状态过期、参考变化或停留期间姿态变化也会结束任务。失败结果包含原因及停止确认情况，已完成的采样点保留在文件中。
 

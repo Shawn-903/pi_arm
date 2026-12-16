@@ -76,7 +76,8 @@ def main() -> int:
     parser.add_argument("--robot-description", type=Path, required=True)
     parser.add_argument("--robot-id", required=True)
     parser.add_argument("--calibration-id", required=True)
-    parser.add_argument("--packing-pose", type=float, nargs=6, required=True, metavar="RAD")
+    parser.add_argument("--packing-pose", type=float, nargs=6, required=True, metavar="RAD",
+                        help="J1-J6 in radians, with total angles for J3-J5")
     parser.add_argument(
         "--raw-output-at-packing", type=float, nargs=6, required=True, metavar="RAD"
     )
@@ -86,16 +87,16 @@ def main() -> int:
     cable_file, joints = parse_robot_description(args.robot_description)
     model = yaml.safe_load(cable_file.read_text(encoding="utf-8"))
     model_version = model["cable_kinematics"]["model_version"]
-    if model_version != 3:
-        raise ValueError(f"expected cable model_version 3, got {model_version}")
+    if model_version not in (3, 4):
+        raise ValueError(f"expected cable model_version 3 or 4, got {model_version}")
     fingerprint = configuration_fingerprint(cable_file, joints)
     document = {
         "calibration": {
-            "schema_version": 1,
+            "schema_version": 2,
             "robot_id": args.robot_id,
             "calibration_id": args.calibration_id,
             "approved": False,
-            "model_version": 3,
+            "model_version": model_version,
             "created_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
                 "+00:00", "Z"
             ),

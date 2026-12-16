@@ -54,13 +54,14 @@ def presets(tmp_path):
 @pytest.mark.parametrize("metadata", [
     {"schema_version": 3, "configuration_fingerprint": "previous-geometry"},
     {"schema_version": 4},
+    {"schema_version": 5},
 ])
 def test_packing_target_uses_joint_convention_after_radius_change(tmp_path, metadata):
     path = tmp_path / "zero.yaml"
     record = dict(metadata, joint_names=JOINT_NAMES, reference_joint_positions_rad=[0.0] * 6)
     path.write_text(yaml.safe_dump({"software_zero": record}))
     preset = PosePresets(str(path))
-    assert preset.packing == [0.0, 100.7, -85.6, 0.0, 0.0, 0.0]
+    assert preset.packing == [0.0, 100.7, -171.2, 0.0, 0.0, 0.0]
     bridge = Bridge(preset)
     assert preset.status(bridge, bridge.state)["packing"]["available"]
     record["joint_names"] = list(reversed(JOINT_NAMES))
@@ -84,7 +85,7 @@ def test_presets_use_backend_joint_targets_and_default_speed(presets, preset, co
     assert result['task_id'] == 42
     action, goal = bridge.goals[0]
     assert action == 'direct' and goal.joint_names == JOINT_NAMES
-    assert list(goal.positions) == pytest.approx([0, .15, -.3, 0, 0, .05] if preset == 'packing' else [0]*6)
+    assert list(goal.positions) == pytest.approx([0, .15, -.6, 0, 0, .05] if preset == 'packing' else [0]*6)
     assert goal.max_velocity == pytest.approx(math.radians(configured_speed))
     assert result['joint_speed_deg_s'] == configured_speed
     assert presets.status(bridge, bridge.state)[preset]['joint_speed_deg_s'] == configured_speed

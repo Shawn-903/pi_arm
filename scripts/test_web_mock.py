@@ -66,7 +66,7 @@ def main():
         page.locator("#multiSpeed").fill("1")
         print("PASS multi joint and empty input rejection", flush=True)
 
-        assert page.locator('#outputSpeedLimit').input_value() == '5'
+        assert page.locator('#outputSpeedLimit').input_value() == '10'
         page.locator('#outputSpeedLimit').fill('0.5')
         page.locator('[data-tab="outputControlCard"]').click()
         page.locator('#copyOutputTargets').click()

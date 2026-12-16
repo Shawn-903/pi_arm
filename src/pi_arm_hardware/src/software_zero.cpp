@@ -69,7 +69,7 @@ CalibrationResult decode_software_zero(
   const auto node = document["software_zero"];
   if (!node.IsMap()) {throw std::invalid_argument("software_zero map is required");}
   const int version = node["schema_version"].as<int>();
-  if (version < 1 || version > 4 || actuators.size() != kCalibrationAxisCount) {
+  if (version < 1 || version > 5 || actuators.size() != kCalibrationAxisCount) {
     throw std::invalid_argument("invalid software zero format or actuator mapping");
   }
   std::set<std::string> fields{
@@ -140,7 +140,8 @@ CalibrationResult decode_software_zero(
   if (node["created_at_utc"].as<std::string>().empty()) {
     throw std::invalid_argument("software zero timestamp must not be empty");
   }
-  const auto reference = vector6(node, "reference_joint_positions_rad");
+  auto reference = vector6(node, "reference_joint_positions_rad");
+  if (version < 5) {pi_arm_transmission::legacy_to_total_angles(reference);}
   const auto protocol = vector6(node, "raw_protocol_positions_deg");
   pi_arm_transmission::Vector6 output{};
   if (!kinematics.joint_to_output_position(reference, output) ||
@@ -244,7 +245,7 @@ CalibrationResult capture_pose_zero(
     }
   }
   auto node = document["software_zero"];
-  node["schema_version"] = 4;
+  node["schema_version"] = 5;
   node["created_at_utc"] = text_field(created_at_utc);
   for (std::size_t i = 0; i < 6; ++i) {
     node["motor_ids"].push_back(static_cast<unsigned>(actuators[i].motor_id));

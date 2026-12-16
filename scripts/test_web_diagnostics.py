@@ -89,7 +89,7 @@ def main():
         assert page.locator("#axisTestStop").is_enabled()
         assert page.locator('[data-axis-test="motor"][data-sign="1"]').is_disabled()
         page.evaluate('''handleMessage({...lastState, preset_poses:{
-          packing:{target_joint_angles_deg:[0,100.7,-85.6,0,0,0],available:false,
+          packing:{target_joint_angles_deg:[0,100.7,-171.2,0,0,0],available:false,
                    reason:"方向测试模式未启动整臂轨迹控制器；标定尚未确认"},
           zero:{target_joint_angles_deg:[0,0,0,0,0,0],available:false,reason:"标定尚未确认"}}})''')
         page.locator('[data-view-target="workbench"]').click()

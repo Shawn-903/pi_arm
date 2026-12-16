@@ -70,7 +70,7 @@ class DescriptionConfigurationTest(unittest.TestCase):
             "$(arg cable_kinematics_file)",
         )
 
-    def test_mechanical_mimic_relations_are_unchanged(self) -> None:
+    def test_synchronized_pairs_each_rotate_half_of_the_total(self) -> None:
         mimic = {}
         for joint in self.root.findall("joint"):
             element = joint.find("mimic")
@@ -82,22 +82,25 @@ class DescriptionConfigurationTest(unittest.TestCase):
         self.assertEqual(
             mimic,
             {
-                "joint_03": ("joint_04", "1.0"),
-                "joint_07": ("joint_06", "1.0"),
-                "joint_08": ("joint_05", "-1.0"),
+                "joint_03": ("joint_04", "0.5"),
+                "joint_04_half": ("joint_04", "-0.5"),
+                "joint_05_half": ("joint_05", "-0.5"),
+                "joint_06_half": ("joint_06", "-0.5"),
+                "joint_07": ("joint_06", "0.5"),
+                "joint_08": ("joint_05", "-0.5"),
             },
         )
         joints = {joint.attrib["name"]: joint for joint in self.root.findall("joint")}
         for mimic_name, (target_name, _) in mimic.items():
             mimic_limit = joints[mimic_name].find("limit")
             target_limit = joints[target_name].find("limit")
-            self.assertEqual(mimic_limit.attrib["lower"], target_limit.attrib["lower"])
-            self.assertEqual(mimic_limit.attrib["upper"], target_limit.attrib["upper"])
+            self.assertAlmostEqual(2 * float(mimic_limit.attrib["lower"]), float(target_limit.attrib["lower"]))
+            self.assertAlmostEqual(2 * float(mimic_limit.attrib["upper"]), float(target_limit.attrib["upper"]))
 
     def test_yaml_contains_only_expected_six_axes(self) -> None:
         document = yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))
         cable = document["cable_kinematics"]
-        self.assertEqual(cable["model_version"], 3)
+        self.assertEqual(cable["model_version"], 4)
         self.assertEqual(cable["angle_unit"], "rad")
         self.assertEqual(cable["length_unit"], "mm")
         self.assertEqual(
@@ -120,12 +123,12 @@ class DescriptionConfigurationTest(unittest.TestCase):
 
     def test_urdf_joint_limits_match_kinematic_derivation(self) -> None:
         expected = {
-            "joint_01": (-3.141592654, 3.141592654),
-            "joint_02": (-math.radians(100.7), math.radians(100.7)),
-            "joint_04": (-math.radians(85.6), math.radians(85.6)),
-            "joint_05": (-0.523598776, 0.523598776),
-            "joint_06": (-1.047197551, 1.047197551),
-            "joint_09": (-3.141592654, 3.141592654),
+            "joint_01": (-math.radians(181), math.radians(181)),
+            "joint_02": (-math.radians(101.7), math.radians(101.7)),
+            "joint_04": (-math.radians(172.2), math.radians(172.2)),
+            "joint_05": (-math.radians(61), math.radians(61)),
+            "joint_06": (-math.radians(121), math.radians(121)),
+            "joint_09": (-math.radians(181), math.radians(181)),
         }
         joints = {joint.attrib["name"]: joint for joint in self.root.findall("joint")}
         for name, (lower, upper) in expected.items():
@@ -141,7 +144,7 @@ class DescriptionConfigurationTest(unittest.TestCase):
         pose_deg = {
             "joint_01": 0.0,
             "joint_02": 100.7,
-            "joint_04": -85.6,
+            "joint_04": -171.2,
             "joint_05": 0.0,
             "joint_06": 0.0,
             "joint_09": 0.0,
@@ -171,13 +174,13 @@ class DescriptionConfigurationTest(unittest.TestCase):
             axis = model["cable_kinematics"]["axes"]["joint_02"]
             limits.pop("motor_02", None)
             configured = ranges()
-            self.assertEqual(configured[1], [-3.110, 3.110])
+            self.assertEqual(configured[1], [-3.141, 3.141])
             axis["joint_radius_mm"] = axis["motor_radius_mm"]
             one_to_one = ranges()
-            self.assertEqual(one_to_one[1], [-1.758, 1.758])
+            self.assertEqual(one_to_one[1], [-1.775, 1.775])
             self.assertEqual(configured[:1] + configured[2:], one_to_one[:1] + one_to_one[2:])
             limits["motor_02"] = {"lower_position_rad": -0.5, "upper_position_rad": 2.0}
-            self.assertEqual(ranges()[1], [-0.5, 1.758])
+            self.assertEqual(ranges()[1], [-0.5, 1.775])
 
     def test_invalid_source_joint_limits_are_reported(self):
         model = yaml.safe_load(YAML_PATH.read_text(encoding="utf-8"))
@@ -221,8 +224,8 @@ class DescriptionConfigurationTest(unittest.TestCase):
 
             original = can4()
             self.assertEqual(original, [-4.984076012552258, 4.799923987447743])
-            self.assertEqual(can4("--theoretical"), [-6.807, 6.807])
-            limits["relative_to_joints_deg"] = [0, 100.7, -85.6, 0, 0, 0]
+            self.assertEqual(can4("--theoretical"), [-6.857, 6.857])
+            limits["relative_to_joints_deg"] = [0, 100.7, -171.2, 0, 0, 0]
             packing = -q2_pack * axis["joint2_guide_radius_mm"] / axis["motor_radius_mm"]
             for key in limits["motor_04"]:
                 limits["motor_04"][key] -= packing
@@ -231,7 +234,7 @@ class DescriptionConfigurationTest(unittest.TestCase):
 
             axis["joint2_guide_radius_mm"] += 1
             shift = -q2_pack / axis["motor_radius_mm"]
-            self.assertEqual(can4("--theoretical"), [-6.915, 6.915])
+            self.assertEqual(can4("--theoretical"), [-6.966, 6.966])
             for actual, expected in zip(can4(), original):
                 self.assertAlmostEqual(actual, expected + shift)
 
@@ -274,15 +277,15 @@ class DescriptionConfigurationTest(unittest.TestCase):
                 + axes["joint_04"]["joint4_radius_mm"]
             )
             / axes["joint_04"]["motor_radius_mm"]
-            * q3
+            * q3 / 2
             + coupling * q2,
             axes["joint_05"]["joint_radius_mm"]
             / axes["joint_05"]["motor_radius_mm"]
-            * math.sin(q4)
+            * math.sin(q4 / 2)
             + axes["joint_05"]["joint2_guide_radius_mm"] / axes["joint_05"]["motor_radius_mm"] * q2,
             axes["joint_06"]["joint_radius_mm"]
             / axes["joint_06"]["motor_radius_mm"]
-            * math.sin(q5)
+            * math.sin(q5 / 2)
             + axes["joint_06"]["joint2_guide_radius_mm"] / axes["joint_06"]["motor_radius_mm"] * q2,
             axis6_range,
         ]

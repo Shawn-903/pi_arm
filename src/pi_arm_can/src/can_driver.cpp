@@ -26,12 +26,10 @@ namespace pi_arm_can
 namespace
 {
 
-bool hold_feedback_confirmed(
-  const MotorState & state, const PositionCommand & target,
-  const std::chrono::steady_clock::time_point since, std::ostream * detail = nullptr)
+bool hold_acknowledged(
+  const MotorState & state, const std::chrono::steady_clock::time_point since,
+  std::ostream * detail = nullptr)
 {
-  constexpr double tolerance_deg = 0.1;
-  constexpr std::size_t required_samples = 3;
   if (state.position_ack_update <= since) {
     if (detail) {*detail << "missing A4 hold ACK";}
   } else if (state.angle_update <= since) {
@@ -45,7 +43,20 @@ bool hold_feedback_confirmed(
       *detail << "motor state " << static_cast<unsigned>(state.motor_state)
               << ", error " << static_cast<unsigned>(state.error_state);
     }
-  } else if (state.protocol_speed_dps != 0 || state.stationary_samples < required_samples) {
+  } else {
+    return true;
+  }
+  return false;
+}
+
+bool hold_feedback_confirmed(
+  const MotorState & state, const PositionCommand & target,
+  const std::chrono::steady_clock::time_point since, std::ostream * detail = nullptr)
+{
+  constexpr double tolerance_deg = 0.1;
+  constexpr std::size_t required_samples = 3;
+  if (!hold_acknowledged(state, since, detail)) {return false;}
+  if (state.protocol_speed_dps != 0 || state.stationary_samples < required_samples) {
     if (detail) {
       *detail << "protocol speed " << state.protocol_speed_dps << " deg/s, stationary samples "
               << state.stationary_samples << "/" << required_samples;
@@ -377,14 +388,27 @@ bool CanDriver::enqueue_position_batch(
 bool CanDriver::hold_positions(
   const std::vector<PositionCommand> & commands, const std::uint64_t generation, std::string & detail)
 {
+  // 示教退出和初次建立位置闭环沿用原有失败处理。操作员停止单独处理已应答的超时。
+  const auto status = hold_for_stop(commands, generation, detail);
+  if (status == HoldStatus::SETTLING_TIMEOUT) {
+    std::vector<std::uint8_t> ids;
+    for (const auto & command : commands) {ids.push_back(command.motor_id);}
+    stop_motors(ids);
+  }
+  return status == HoldStatus::CONFIRMED;
+}
+
+HoldStatus CanDriver::hold_for_stop(
+  const std::vector<PositionCommand> & commands, const std::uint64_t generation, std::string & detail)
+{
   std::unique_lock<std::mutex> operation_lock(management_mutex_);
   detail.clear();
-  if (config_.read_only || commands.empty()) {detail = "hold requires writable CAN and a target"; return false;}
-  if (generation != connection_generation_.load()) {detail = "CAN connection changed before hold"; return false;}
+  if (config_.read_only || commands.empty()) {detail = "hold requires writable CAN and a target"; return HoldStatus::FAILED;}
+  if (generation != connection_generation_.load()) {detail = "CAN connection changed before hold"; return HoldStatus::FAILED;}
   const auto stop_status = motion_stop_status();
   if (stop_status == MotionStopStatus::PENDING || stop_status == MotionStopStatus::FAILED) {
     detail = "previous motor stop is pending or unconfirmed";
-    return false;
+    return HoldStatus::FAILED;
   }
   TxBatch batch;
   batch.generation = generation;
@@ -393,21 +417,21 @@ bool CanDriver::hold_positions(
   for (const auto & command : commands) {
     if (!validate_motor_id(command.motor_id)) {
       detail = "unknown CAN ID " + std::to_string(command.motor_id);
-      return false;
+      return HoldStatus::FAILED;
     }
     try {
       batch.frames.push_back(make_position_command(command.motor_id,
         command.protocol_angle_deg, command.max_protocol_speed_dps));
     } catch (const std::exception & error) {
       detail = "CAN " + std::to_string(command.motor_id) + ": " + error.what();
-      return false;
+      return HoldStatus::FAILED;
     }
   }
   // 位置保持与管理操作串行执行，直接提交刚采集的位置目标。
   auto expected = DriverMode::MONITORING;
   if (!mode_.compare_exchange_strong(expected, DriverMode::EXCLUSIVE_MANAGEMENT)) {
     detail = std::string("cannot send hold in CAN mode ") + to_string(expected);
-    return false;
+    return HoldStatus::FAILED;
   }
   const auto since = std::chrono::steady_clock::now();
   if (!enqueue_batch(std::move(batch), true)) {
@@ -421,6 +445,7 @@ bool CanDriver::hold_positions(
   // so the fresh angle/status checks below can actually be satisfied.
   expected = DriverMode::EXCLUSIVE_MANAGEMENT;
   mode_.compare_exchange_strong(expected, DriverMode::MONITORING);
+  bool acknowledged = false;
   if (detail.empty()) {
     std::unique_lock<std::shared_mutex> lock(state_mutex_);
     const bool ready = state_cv_.wait_for(lock, std::chrono::seconds(1), [&]() {
@@ -432,6 +457,15 @@ bool CanDriver::hold_positions(
     if (!ready) {
       std::ostringstream out;
       out << "hold feedback timeout (1 s)";
+      // 只有所有电机都接受了固定目标，且仍有新鲜、正常的反馈，才区分停稳超时和通信故障。
+      const auto now = std::chrono::steady_clock::now();
+      acknowledged = std::all_of(commands.begin(), commands.end(), [&](const auto & command) {
+        const auto & state = states_.at(command.motor_id);
+        return hold_acknowledged(state, since) && state.angle_valid && state.status1_valid &&
+               state.status2_valid && now - state.angle_update <= std::chrono::milliseconds(100) &&
+               now - state.status2_update <= std::chrono::milliseconds(100) &&
+               now - state.status1_update <= std::chrono::milliseconds(250);
+      });
       for (const auto & command : commands) {
         const auto & state = states_.at(command.motor_id);
         std::ostringstream reason;
@@ -442,14 +476,19 @@ bool CanDriver::hold_positions(
       detail = out.str();
     }
   }
-  if (generation != connection_generation_.load()) {detail = "CAN connection changed during hold";}
+  if (generation != connection_generation_.load()) {
+    detail = "CAN connection changed during hold";
+  } else if (acknowledged) {
+    // 0x81 会退出位置闭环。由上层锁定新运动，并保留已应答的 A4 目标。
+    return HoldStatus::SETTLING_TIMEOUT;
+  }
   if (!detail.empty()) {
     std::vector<std::uint8_t> ids;
     for (const auto & command : commands) {ids.push_back(command.motor_id);}
     stop_motors(ids);
-    return false;
+    return HoldStatus::FAILED;
   }
-  return true;
+  return HoldStatus::CONFIRMED;
 }
 
 bool CanDriver::stop_motors(const std::vector<std::uint8_t> & motor_ids, std::string * detail)

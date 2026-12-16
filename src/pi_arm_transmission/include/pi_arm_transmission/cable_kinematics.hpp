@@ -14,13 +14,19 @@ using Matrix6 = std::array<std::array<double, 6>, 6>;
 
 // 关节向量按 joint_01、joint_02、joint_04、joint_05、joint_06、joint_09 排列，
 // 输出轴向量按 CAN1–6 排列；位置单位 rad，速度单位 rad/s。
-// 同步机构总角 S3=2*joint_04、S4=2*joint_05、S5=2*joint_06 已代入本类公式。
+// joint_04、joint_05、joint_06 分别为 J3、J4、J5 的两级总角。
 
 struct Axis6Residual
 {
   double branch_a_mm{0.0};
   double branch_b_mm{0.0};
 };
+
+// 用于读取采用单级角的存档。运行时的六维向量始终使用复合关节总角。
+inline void legacy_to_total_angles(Vector6 & q) noexcept
+{
+  for (std::size_t i = 2; i <= 4; ++i) {q[i] *= 2.0;}
+}
 
 class CableKinematics
 {

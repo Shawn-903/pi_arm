@@ -102,7 +102,7 @@ def main():
                                      capture_output=True, text=True, timeout=10)
             assert missing.returncode != 0 and "--confirm-reference" in missing.stderr
             assert not emulator.frames_for(0x92), "missing confirmation started hardware polling"
-            for name, pose in (("packing", [0, 100.7, -85.6, 0, 0, 0]), ("zero", [0] * 6),
+            for name, pose in (("packing", [0, 100.7, -171.2, 0, 0, 0]), ("zero", [0] * 6),
                                ("known-pose", [1, 0, 0, 0, 0, 0])):
                 source = command if name == "packing" else capture + ["--reference-deg", *map(str, pose)]
                 code, result = run_case(work, name, source)
@@ -114,7 +114,7 @@ def main():
                 else:
                     assert set(document) == {"software_zero"}, "recapture retained previous packing metadata"
                 saved = document["software_zero"]
-                assert saved["schema_version"] == 4 and result["software_zero_file"] == str(zero)
+                assert saved["schema_version"] == 5 and result["software_zero_file"] == str(zero)
                 assert saved["reference_joint_positions_rad"] == [math.radians(value) for value in pose]
                 assert lease_available(), "CAN lease survived successful exit"
             print("PASS one-command zero: default packing pose, explicit zero and custom pose", flush=True)

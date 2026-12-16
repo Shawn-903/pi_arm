@@ -8,6 +8,8 @@ python -m venv .venv
 python -m pip install ./sdk/python
 ```
 
+关节数组按 J1 至 J6 排列。J3、J4、J5 的目标、反馈和增量均为两级总角，单位为度。旧脚本的这三个关节角需乘 2 一次。按 ID 或名称调用旧点位时服务端自动换算。可从控制器模型信息中的 `joint_angle_convention` 查看当前约定，`total` 表示总角。
+
 连接只用于查询。运动前显式使能，并进入独占控制会话：
 
 ```python
@@ -32,16 +34,16 @@ with Arm("192.168.2.110") as arm:
 
 | 方法 | 主要参数 |
 |---|---|
-| `movej` | `joints_deg` 六关节角；`speed_deg_s=2`、`acceleration_deg_s2=5` |
-| `move_direct` | `joints_deg` 六关节角；`speed_deg_s=2` |
+| `movej` | `joints_deg` 六关节角，`speed_deg_s=10`、`acceleration_deg_s2=5` |
+| `move_direct` | `joints_deg` 六关节角，`speed_deg_s=10` |
 | `movel` | `position_mm` 三维位置、`rpy_deg` 三维姿态；`speed_mm_s=10`、`acceleration_mm_s2=20`、`angular_speed_deg_s=2` |
-| `step_joint` | `joint_index` 0–5、`delta_deg`、`speed_deg_s=2` |
+| `step_joint` | `joint_index` 0–5、`delta_deg`、`speed_deg_s=10` |
 | `step_position` | `axis` 0–2 对应基坐标 X/Y/Z、`delta_mm`、`speed_mm_s=10` |
 | `step_orientation` | `axis` 0–2 对应绕基坐标 X/Y/Z 旋转、`delta_deg`、`speed_deg_s=2` |
-| `move_to_point` | 点位 ID 或名称；`motion='movej'`，也支持 `move`、`movel` |
+| `move_to_point` | 点位 ID 或名称，`movej` 和 `move` 默认 10°/s，`movel` 的末端角速度默认 2°/s |
 | `wait` | `seconds`，暂停时保存剩余时间 |
 
-关节顺序由 `arm.info['model']['joints']` 给出，限位由模型元数据提供。末端为 `tool0`，目标使用 `base_link`。MoveL 的旋转加速度由后端规划配置决定，`angular_acceleration_deg_s2` 不构成独立约束。关节及角速度上限 10 度/秒，`output_speed_deg_s` 范围 1/6–10 度/秒。
+关节顺序由 `arm.info['model']['joints']` 给出，限位由模型元数据提供。末端为 `tool0`，目标使用 `base_link`。MoveL 的旋转加速度由后端规划配置决定，`angular_acceleration_deg_s2` 不构成独立约束。关节速度和输出轴限速默认 10°/s。可通过 `output_speed_deg_s` 将输出轴限速调至 1/6–10°/s。
 
 关节目标可取模型列出的上下端点。超出范围时，`ArmError` 会指出关节、请求角度和允许范围。修正目标后可在当前控制会话中再次调用。
 

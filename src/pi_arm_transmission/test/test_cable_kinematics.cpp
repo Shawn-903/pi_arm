@@ -12,7 +12,7 @@ namespace
 constexpr double kPi = 3.1415926535897932384626433832795;
 constexpr double kTolerance = 1.0e-10;
 constexpr double kAxis1Gain = 79.0 / 65.0;
-constexpr double kAxis3Gain = 207.0 / 65.0;
+constexpr double kAxis3Gain = 207.0 / 130.0;
 constexpr double kAxis45Gain = 33.94 / 16.25;
 constexpr double kAxis345CouplingGain = 114.0 / 65.0;
 constexpr double kAxis6CouplingGain =
@@ -79,8 +79,8 @@ TEST(CableKinematics, DetectsInternalWristExtremaInBothDirections)
       size_t joint = gain[motor][3] == 0.0 ? 4 : 3;
       for (double sign : {-1.0, 1.0}) {
         pi_arm_transmission::Vector6 end{}, output{};
-        end[joint] = sign;
-        end[1] = -gain[motor][joint] * std::sin(sign) / gain[motor][1];
+        end[joint] = 2.0 * sign;
+        end[1] = -2.0 * gain[motor][joint] * std::sin(sign) / gain[motor][1];
         ASSERT_TRUE(model.joint_to_output_position(end, output));
         ASSERT_TRUE(model.check_output_position_limits(output));
         EXPECT_EQ(model.check_joint_segment_output_limits({}, end).axis, motor + 1);
@@ -150,11 +150,11 @@ TEST(CableKinematics, MapsJointPositionWithJoint2Coupling)
     kTolerance);
   EXPECT_NEAR(
     output[3],
-    kAxis45Gain * std::sin(joint[3]) + kAxis345CouplingGain * joint[1],
+    kAxis45Gain * std::sin(0.5 * joint[3]) + kAxis345CouplingGain * joint[1],
     kTolerance);
   EXPECT_NEAR(
     output[4],
-    kAxis45Gain * std::sin(joint[4]) + kAxis345CouplingGain * joint[1],
+    kAxis45Gain * std::sin(0.5 * joint[4]) + kAxis345CouplingGain * joint[1],
     kTolerance);
   EXPECT_NEAR(
     output[5], joint[5] + kAxis6CouplingGain * joint[1], kTolerance);
@@ -192,7 +192,7 @@ TEST(CableKinematics, ReportsInverseDomainAndVelocitySingularity)
   EXPECT_EQ(position_status.axis, 4U);
 
   joint = {};
-  joint[3] = kPi / 2.0;
+  joint[3] = kPi;
   pi_arm_transmission::Vector6 output_velocity{};
   pi_arm_transmission::Vector6 joint_velocity{};
   const auto velocity_status =
@@ -279,12 +279,12 @@ TEST(CableKinematics, VelocityMatchesAnalyticAndInverseMapping)
     kAxis345CouplingGain * joint_velocity[1], kTolerance);
   EXPECT_NEAR(
     output_velocity[3],
-    kAxis45Gain * std::cos(joint[3]) * joint_velocity[3] +
+    0.5 * kAxis45Gain * std::cos(0.5 * joint[3]) * joint_velocity[3] +
     kAxis345CouplingGain * joint_velocity[1],
     kTolerance);
   EXPECT_NEAR(
     output_velocity[4],
-    kAxis45Gain * std::cos(joint[4]) * joint_velocity[4] +
+    0.5 * kAxis45Gain * std::cos(0.5 * joint[4]) * joint_velocity[4] +
     kAxis345CouplingGain * joint_velocity[1],
     kTolerance);
   EXPECT_NEAR(
@@ -330,9 +330,9 @@ TEST(CableKinematics, RosActiveCoordinatesMatchEquivalentMechanicalFormula)
   pi_arm_transmission::Vector6 output{};
   ASSERT_TRUE(kinematics.joint_to_output_position(ros_joint, output));
 
-  const double s3 = 2.0 * ros_joint[2];
-  const double s4 = 2.0 * ros_joint[3];
-  const double s5 = 2.0 * ros_joint[4];
+  const double s3 = ros_joint[2];
+  const double s4 = ros_joint[3];
+  const double s5 = ros_joint[4];
   const double alpha33 = 28.5 / 16.25;
   const double alpha34 = 23.25 / 16.25;
 

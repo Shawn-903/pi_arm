@@ -51,18 +51,18 @@ def main():
             )
             assert "0.20" in page.locator('[data-step-feedback="1"]').inner_text()
             checked = page.evaluate("""() => {
-              const bounds = [[-180,180],[-100.7,100.7],[-85.6,85.6],[-30,30],[-60,60],[-180,180]];
+              const bounds = [[-181,181],[-101.7,101.7],[-172.2,172.2],[-61,61],[-121,121],[-181,181]];
               fake.model = {hold_tolerance_deg: 0.5, joint_roundoff_deg: 0.0000000573,
                 joints: bounds.map((limits_deg,i) => ({name:fake.joint_names[i],limits_deg}))};
-              fake.current_joint_angles[2] = -85.602;
+              fake.current_joint_angles[2] = -172.202;
               handleMessage(fake); copyCurrentTargets();
               const limited = document.getElementById('target3').valueAsNumber;
-              fake.current_joint_angles[2] = -86.2;
+              fake.current_joint_angles[2] = -172.8;
               document.getElementById('target1').value = '17';
               handleMessage(fake); copyCurrentTargets();
               return [limited, document.getElementById('target1').valueAsNumber];
             }""")
-            assert checked == [-85.6, 17]
+            assert checked == [-172.2, 17]
             assert not any(row["cmd"] in ("move", "motor_move", "step_move") for row in sent)
             for confirmed in (False, True):
                 page.locator("#globalStop").click()
@@ -111,7 +111,10 @@ def main():
                     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                     params.pop("request_id"),
                 )
-                assert params == dict(space=space, axis=axis, delta=sign * delta)
+                expected = dict(space=space, axis=axis, delta=sign * delta, output_speed_limit=10)
+                if space == "joint":
+                    expected["max_speed"] = 10
+                assert params == expected
                 run_id = "run-" + str(request["msg_id"])
                 sockets[0].send(
                     json.dumps(

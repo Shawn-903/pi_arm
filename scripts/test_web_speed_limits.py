@@ -49,21 +49,26 @@ def main():
             page.wait_for_function('!document.getElementById("moveZeroPose").disabled')
             page.locator('#teachTab-target').click()
             page.locator('#targetUtilities > summary').click()
-            ids = ['outputSpeedLimit', 'multiSpeed', 'angularSpeed', 'presetSpeed',
+            ids = ['outputSpeedLimit', 'multiSpeed', 'presetSpeed', 'repeatSpeed', 'repeatOutputSpeed',
                    'motorTestSpeed', 'jointTestSpeed', *[f'speed{i}' for i in range(1, 7)]]
+            for name in ('angularSpeed', 'endSpeed', 'repeatLinearSpeed'):
+                assert page.locator('#'+name).input_value() == '5', name
             for name in ids:
                 control = page.locator('#'+name)
-                assert control.input_value() == '5', name
-                assert control.get_attribute('max') == '10', name
-            for name, speed, area in [('packing', 10, '#presetPosePanel'), ('zero', 5, '.header-presets')]:
-                page.locator('#presetSpeed').fill(str(speed))
-                page.locator('#outputSpeedLimit').fill('10')
+                assert control.input_value() == control.get_attribute('max') == '10', name
+            for name, speed, limit, area in [
+                ('packing', 10, 10, '.header-presets'), ('zero', 10, 10, '.header-presets'),
+                ('packing', 4, 7, '#presetPosePanel'), ('zero', 4, 7, '.header-presets'),
+            ]:
+                if area == '#presetPosePanel':
+                    page.locator('#presetSpeed').fill(str(speed))
+                    page.locator('#outputSpeedLimit').fill(str(limit))
                 page.locator(f'{area} [data-preset="{name}"]').click()
                 page.wait_for_function('pending.size===0')
                 assert sent[-1]['cmd'] == 'move_preset'
                 params = dict(sent[-1]['params'])
                 assert isinstance(params.pop('request_id'), str)
-                assert params == dict(preset=name, max_speed=speed, output_speed_limit=10)
+                assert params == dict(preset=name, max_speed=speed, output_speed_limit=limit)
             before = len(sent)
             page.locator('#presetSpeed').fill('10.001')
             page.locator('#moveZeroPose').click()
@@ -80,7 +85,7 @@ def main():
     finally:
         server.shutdown()
         server.server_close()
-    print('PASS angular inputs default 5/max 10, adjustable packing/zero payload, over-limit UI rejection; no robot commands')
+    print('PASS joint and output defaults 10/10, adjustable packing/zero payload, over-limit rejection; no robot commands')
 
 
 if __name__ == '__main__':

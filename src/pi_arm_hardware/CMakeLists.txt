@@ -15,6 +15,7 @@ find_package(pi_arm_transmission REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -43,6 +44,7 @@ ament_target_dependencies(pi_arm_hardware
   pluginlib
   rclcpp
   rclcpp_lifecycle
+  sensor_msgs
 )
 target_link_libraries(pi_arm_hardware yaml-cpp)
 target_compile_options(pi_arm_hardware PRIVATE -Wall -Wextra -Wpedantic)
@@ -83,6 +85,14 @@ install(
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_joint_prediction test/test_joint_prediction.cpp)
+  if(TARGET test_joint_prediction)
+    ament_target_dependencies(test_joint_prediction pi_arm_transmission)
+    target_link_libraries(test_joint_prediction yaml-cpp)
+    target_compile_definitions(test_joint_prediction PRIVATE
+      PI_ARM_J2_PROFILE="${CMAKE_CURRENT_SOURCE_DIR}/config/j2_prediction.yaml"
+      PI_ARM_TEST_CABLE_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/test/cable_kinematics.yaml")
+  endif()
   ament_add_gtest(test_system_configuration test/test_system_configuration.cpp)
   if(TARGET test_system_configuration)
     target_link_libraries(test_system_configuration pi_arm_hardware)
@@ -125,5 +135,6 @@ ament_export_dependencies(
   pi_arm_transmission
   pluginlib
   rclcpp
+  sensor_msgs
 )
 ament_package()

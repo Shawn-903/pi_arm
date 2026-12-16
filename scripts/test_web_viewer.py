@@ -113,7 +113,7 @@ def fixture(angles=None):
                           rx=math.degrees(roll), ry=math.degrees(pitch), rz=math.degrees(yaw)),
                 preset_poses={n: dict(available=True, reason='', joint_speed_deg_s=1,
                                      target_joint_angles_deg=q) for n, q in
-                              [('zero', [0]*6), ('packing', [0, 100.7, -85.6, 0, 0, 0])]})
+                              [('zero', [0]*6), ('packing', [0, 100.7, -171.2, 0, 0, 0])]})
 
 
 def verify_transforms(snapshot, angles):
@@ -148,19 +148,19 @@ def run_fixture(browser, url, screenshots):
     def update(state):
         return page.evaluate('s=>{window.__viewerState=s;handleMessage(s);return PiArmViewer.snapshot()}', state)
 
-    samples = [[0]*6, [0, 100.7, -85.6, 0, 0, 0]]
+    samples = [[0]*6, [0, 100.7, -171.2, 0, 0, 0]]
     for axis in range(6):
         for sign in (-1, 1):
             q = [0]*6
             q[axis] = 5*sign
             samples.append(q)
     rng = random.Random(42)
-    samples += [[rng.uniform(-v, v) for v in [120, 95, 80, 28, 58, 120]] for _ in range(20)]
+    samples += [[rng.uniform(-v, v) for v in [120, 95, 160, 56, 116, 120]] for _ in range(20)]
     for q in samples:
         snapshot = update(fixture(q))
         assert snapshot['valid']
         verify_transforms(snapshot, q)
-    print('PASS 34 source-URDF FK poses, all 11 links, 3 mimic joints, degree/radian conversion', flush=True)
+    print('PASS 34 source-URDF FK poses, all 14 links, 6 mimic joints, degree/radian conversion', flush=True)
 
     q = [12, 40, -22, 8, -12, 25]
     state = fixture(q)
@@ -176,8 +176,8 @@ def run_fixture(browser, url, screenshots):
         snapshot = update({**fixture([30]*6), **bad})
         assert not snapshot['valid'] and snapshot['state'] == 'stale'
         verify_transforms(snapshot, q)
-    snapshot = update(fixture([0, 102.7, -87.6, 0, 0, 0]))
-    verify_transforms(snapshot, [0, 102.7, -87.6, 0, 0, 0])
+    snapshot = update(fixture([0, 102.7, -174.2, 0, 0, 0]))
+    verify_transforms(snapshot, [0, 102.7, -174.2, 0, 0, 0])
     assert page.locator('#viewerJoints .viewer-warning').count() == 2
     update({**fixture(q), 'motor_error_codes': [0, 0, 0, 4, 0, 0], 'any_error': True})
     assert page.locator('#viewerJoints .viewer-fault').count() == 1
@@ -200,7 +200,7 @@ def run_fixture(browser, url, screenshots):
     page.locator('#viewerPreview').select_option('single')
     page.locator('#target4').fill('12')
     snapshot = page.evaluate('PiArmViewer.snapshot()')
-    assert math.isclose(snapshot['previewJoints']['joint_08'][0], math.radians(-12))
+    assert math.isclose(snapshot['previewJoints']['joint_08'][0], math.radians(-6))
     page.locator('#target2').fill('110')
     assert not page.evaluate('PiArmViewer.snapshot().previewVisible')
     assert 'J2' in page.locator('#viewerPreviewStatus').inner_text()
@@ -210,7 +210,7 @@ def run_fixture(browser, url, screenshots):
     page.locator('[data-tab="multi"]').click()
     page.locator('#multiJoint5').fill('21')
     page.locator('#viewerPreview').select_option('multi')
-    assert math.isclose(page.evaluate('PiArmViewer.snapshot().previewJoints.joint_07[0]'), math.radians(21))
+    assert math.isclose(page.evaluate('PiArmViewer.snapshot().previewJoints.joint_07[0]'), math.radians(10.5))
     page.locator('#viewerPreview').select_option('none')
     assert not page.evaluate('PiArmViewer.snapshot().previewVisible')
     for name in ('front', 'side', 'top', 'iso'):

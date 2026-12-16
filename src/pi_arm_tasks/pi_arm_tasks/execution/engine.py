@@ -8,6 +8,8 @@ import time
 from types import SimpleNamespace
 import uuid
 
+from pi_arm_websocket.joint_angles import program_archive
+
 from .plan import MOTIONS, number, validate_motion, validate_program
 from .store import utc_now, encode
 
@@ -201,15 +203,16 @@ class Engine:
         epoch = self.stop_epoch
         async with self.lock:
             if command == "program_save":
-                document = deepcopy(params.get("program"))
+                document = program_archive(params.get("program"))
                 validate_program(document)
                 return await self.db("program_save", document, params.get("revision", 0))
             if command == "program_delete":
                 await self.db("program_delete", params.get("id"), params.get("revision"))
                 return {}
             if command == "program_validate":
-                steps = await self.adapter.freeze(validate_program(params.get("program")))
-                return dict(valid=True, step_count=len(steps), steps=steps)
+                document = program_archive(params.get("program"))
+                steps = await self.adapter.freeze(validate_program(document))
+                return dict(valid=True, step_count=len(steps), steps=steps, program=document)
             if command == "session_close":
                 run = self.owned(params, connection)
                 if run.step or params.get("abort"):
@@ -235,7 +238,8 @@ class Engine:
                 response = deepcopy(run.doc)
             elif command == "program_start":
                 document = (
-                    await self.db("program_get", params["id"]) if params.get("id") else params.get("program")
+                    await self.db("program_get", params["id"]) if params.get("id")
+                    else program_archive(params.get("program"))
                 )
                 steps = await self.adapter.freeze(validate_program(document))
                 run = await self.create("program", document["name"], "", epoch)
@@ -313,6 +317,7 @@ class Engine:
         run = SimpleNamespace(
             doc=dict(
                 run_id=identifier,
+                joint_angle_convention="total",
                 session_id=identifier if mode == "sdk" else "",
                 mode=mode,
                 hardware_type=getattr(self.adapter, "hardware_type", "unknown"),

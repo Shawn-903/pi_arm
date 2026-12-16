@@ -6,6 +6,7 @@
 #include "pi_arm_hardware/motion_write_gate.hpp"
 #include "pi_arm_hardware/motion_detector.hpp"
 #include "pi_arm_transmission/cable_kinematics.hpp"
+#include "pi_arm_transmission/cable_motion.hpp"
 
 #include <array>
 #include <atomic>
@@ -24,6 +25,7 @@ struct BackendConfig
 {
   std::string can_interface{"can0"};
   std::string cable_kinematics_file;
+  std::string j2_compensation_file;
   std::string calibration_file;
   std::string software_zero_file;
   bool allow_real_control{false};
@@ -161,6 +163,7 @@ public:
 private:
   bool encode_position_targets(const pi_arm_transmission::Vector6 & joints,
     const pi_arm_transmission::Vector6 & outputs,
+    const pi_arm_transmission::CableMotion & motion,
     pi_arm_transmission::Vector6 & protocol_deg) const noexcept;
   MotionArmResult stop_and_hold(const std::vector<std::uint8_t> & motor_ids) noexcept;
   MotionArmResult disarm_motion(std::uint64_t lease_id, bool retry_stop = false,
@@ -170,9 +173,10 @@ private:
   std::mutex motion_mutex_;
   std::mutex feedback_mutex_;
   pi_arm_transmission::Vector6 recovery_start_{};
-  double output_speed_limit_rad_s_{0.08726646259971647};
+  static constexpr double kMaxOutputSpeedRadS = 0.17453292519943295;  // 10°/s
+  double output_speed_limit_rad_s_{kMaxOutputSpeedRadS};
   bool normal_motion_sent_{false};
-  // One bit per configured actuator whose measured position was held and confirmed.
+  // 记录已应答的保持轴。停稳核验结果由 stop_hold_failure_ 单独记录。
   std::atomic_uint32_t held_motor_mask_{0};
   std::shared_ptr<const std::string> stop_hold_failure_;
   struct RejectedMotion
@@ -200,6 +204,8 @@ private:
   std::array<MotionDetector, 6> motor_motion_detectors_;
   std::array<MotionDetector, 6> joint_motion_detectors_;
   pi_arm_transmission::CableKinematics kinematics_;
+  std::unique_ptr<const pi_arm_transmission::J2Prediction> j2_;
+  pi_arm_transmission::CableMotion::History j2_history_;
   CalibrationResult calibration_;
   std::atomic_bool reboot_reference_uncertain_{false};
   pi_arm_transmission::Vector6 last_joint_positions_rad_{};

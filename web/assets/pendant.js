@@ -15,7 +15,7 @@
     <div class="step-caption"><span>轴</span><span>当前反馈</span><span>点击走一步</span></div>
     <div id="jogAxes"></div>
     <details class="panel-fold"><summary>指定轴步进</summary><div class="step-quick"><select id="stepAxis" aria-label="步进轴"></select><button id="stepMinus">− 一步</button><button id="stepPlus">＋ 一步</button></div></details>
-    <p id="stepStatus" role="status">每次点击执行一个增量，完成后保持位置。</p>
+    <p id="stepStatus" role="status">J3、J4、J5 显示两级总角。步长 1° 时每级转 0.5°。</p>
   </div>`;
 
   function showTeach(tab) {
@@ -79,8 +79,11 @@
     sending = true;
     refresh(state, gate);
     try {
+      const space = $('stepSpace').value;
       const result = await window.PiArmControl.request('step_move', {
-        space: $('stepSpace').value,
+        space,
+        output_speed_limit: readPositiveFloat('outputSpeedLimit'),
+        ...(space === 'joint' ? { max_speed: readPositiveFloat('speed' + (axis + 1)) } : {}),
         axis,
         delta: sign * Number(input.value),
         request_id: window.PiArmControl.requestId()

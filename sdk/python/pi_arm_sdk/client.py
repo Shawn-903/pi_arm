@@ -9,6 +9,9 @@ import uuid
 
 from websockets.sync.client import connect
 
+DEFAULT_JOINT_SPEED_DEG_S = 10.0
+DEFAULT_OUTPUT_SPEED_DEG_S = 10.0
+
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
 
 
@@ -367,9 +370,9 @@ class Arm:
         self,
         joints_deg,
         *,
-        speed_deg_s=2.0,
+        speed_deg_s=DEFAULT_JOINT_SPEED_DEG_S,
         acceleration_deg_s2=5.0,
-        output_speed_deg_s=2.0,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S,
         wait=True,
         timeout_s=None,
     ):
@@ -385,7 +388,10 @@ class Arm:
             timeout_s,
         )
 
-    def move_direct(self, joints_deg, *, speed_deg_s=2.0, output_speed_deg_s=2.0, wait=True, timeout_s=None):
+    def move_direct(
+        self, joints_deg, *, speed_deg_s=DEFAULT_JOINT_SPEED_DEG_S,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None,
+    ):
         return self._motion(
             "move",
             dict(targets=list(joints_deg), max_speed=speed_deg_s, output_speed_limit=output_speed_deg_s),
@@ -402,7 +408,7 @@ class Arm:
         acceleration_mm_s2=20.0,
         angular_speed_deg_s=2.0,
         angular_acceleration_deg_s2=5.0,
-        output_speed_deg_s=2.0,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S,
         wait=True,
         timeout_s=None,
     ):
@@ -421,7 +427,8 @@ class Arm:
         )
 
     def step_joint(
-        self, joint_index, delta_deg, *, speed_deg_s=2.0, output_speed_deg_s=2.0, wait=True, timeout_s=None
+        self, joint_index, delta_deg, *, speed_deg_s=DEFAULT_JOINT_SPEED_DEG_S,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None,
     ):
         return self._motion(
             "step_move",
@@ -437,7 +444,7 @@ class Arm:
         )
 
     def step_position(
-        self, axis, delta_mm, *, speed_mm_s=10.0, output_speed_deg_s=2.0, wait=True, timeout_s=None
+        self, axis, delta_mm, *, speed_mm_s=10.0, output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
     ):
         return self._motion(
             "step_move",
@@ -453,7 +460,7 @@ class Arm:
         )
 
     def step_orientation(
-        self, axis, delta_deg, *, speed_deg_s=2.0, output_speed_deg_s=2.0, wait=True, timeout_s=None
+        self, axis, delta_deg, *, speed_deg_s=2.0, output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S, wait=True, timeout_s=None
     ):
         return self._motion(
             "step_move",
@@ -473,15 +480,17 @@ class Arm:
         point,
         *,
         motion="movej",
-        speed_deg_s=2.0,
+        speed_deg_s=None,
         acceleration_deg_s2=5.0,
         speed_mm_s=10.0,
         acceleration_mm_s2=20.0,
-        output_speed_deg_s=2.0,
+        output_speed_deg_s=DEFAULT_OUTPUT_SPEED_DEG_S,
         wait=True,
         timeout_s=None,
     ):
         motion = "move" if motion == "direct" else motion
+        if speed_deg_s is None:
+            speed_deg_s = 2.0 if motion == "movel" else DEFAULT_JOINT_SPEED_DEG_S
         parameters = (
             dict(max_speed=speed_deg_s)
             if motion == "move"

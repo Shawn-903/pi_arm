@@ -13,6 +13,7 @@ find_package(yaml-cpp REQUIRED)
 find_package(tinyxml2 REQUIRED)
 
 add_library(pi_arm_transmission SHARED
+  src/cable_motion.cpp
   src/cable_kinematics.cpp
   src/config_loader.cpp
 )

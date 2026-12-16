@@ -41,7 +41,7 @@ def main():
         packing = json.loads(subprocess.check_output(command, text=True, timeout=12))
         assert packing['success'], packing
         wait(node, lambda: list(samples[-1].software_output_offsets_rad) == packing['software_output_offsets_rad'])
-        expected = [math.radians(v) for v in (0, 100.7, -85.6, 0, 0, 0)]
+        expected = [math.radians(v) for v in (0, 100.7, -171.2, 0, 0, 0)]
         assert len(samples[-1].positions) == len(expected)
         assert all(abs(a - b) < 1e-6 for a, b in zip(samples[-1].positions, expected))
         print('PASS CLI: default mechanical zero matches the packing pose', flush=True)

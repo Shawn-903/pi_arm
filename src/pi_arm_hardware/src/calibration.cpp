@@ -149,11 +149,14 @@ CalibrationResult decode_pack_reference(
     result.data.raw_output_at_packing_rad =
       required_array<double, kCalibrationAxisCount>(node, "raw_output_at_packing_rad");
 
-    if (result.data.schema_version != 1) {
-      throw std::invalid_argument("calibration schema_version must be 1");
+    if (result.data.schema_version == 1) {
+      pi_arm_transmission::legacy_to_total_angles(result.data.packing_pose_joint_rad);
+      result.data.schema_version = 2;
+    } else if (result.data.schema_version != 2) {
+      throw std::invalid_argument("calibration schema_version must be 1 or 2");
     }
-    if (result.data.model_version != 3) {
-      throw std::invalid_argument("calibration model_version must be 3");
+    if (result.data.model_version != 3 && result.data.model_version != 4) {
+      throw std::invalid_argument("calibration model_version must be 3 or 4");
     }
     if (result.data.robot_id.empty() || result.data.calibration_id.empty() ||
       result.data.created_at_utc.empty())

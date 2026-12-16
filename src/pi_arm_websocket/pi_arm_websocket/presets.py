@@ -3,10 +3,11 @@ from pathlib import Path
 import math
 
 import yaml
+from .joint_angles import total_angles
 from .motion_limits import DEFAULT_ANGULAR_SPEED_DEG_S, MAX_ANGULAR_SPEED_DEG_S
 
 JOINT_NAMES = ["joint_01", "joint_02", "joint_04", "joint_05", "joint_06", "joint_09"]
-PACKING_JOINTS_DEG = [0.0, 100.7, -85.6, 0.0, 0.0, 0.0]
+PACKING_JOINTS_DEG = [0.0, 100.7, -171.2, 0.0, 0.0, 0.0]
 # Default adjustable joint speed for packing/zero pose buttons (degrees/second).
 # The per-request output-shaft speed limit is enforced independently.
 PRESET_JOINT_SPEED_DEG_S = DEFAULT_ANGULAR_SPEED_DEG_S
@@ -27,7 +28,7 @@ class PosePresets:
                 document = yaml.safe_load(Path(calibration_file).read_text())
                 if "calibration" not in document:
                     zero = document["software_zero"]
-                    if zero["schema_version"] not in (3, 4) or zero["joint_names"] != JOINT_NAMES:
+                    if zero["schema_version"] not in (3, 4, 5) or zero["joint_names"] != JOINT_NAMES:
                         raise ValueError("当前模型未定义打包姿态")
                     self.packing = list(PACKING_JOINTS_DEG)
                     self.calibration_id = None
@@ -41,6 +42,10 @@ class PosePresets:
                 if len(values) != 6 or any(isinstance(v, bool) or not math.isfinite(float(v)) for v in values):
                     raise ValueError("打包姿态必须包含六个有限角度")
                 self.packing = [math.degrees(float(v)) for v in values]
+                if data.get("schema_version", 1) == 1:
+                    self.packing = total_angles(self.packing)
+                elif data["schema_version"] != 2:
+                    raise ValueError("打包标定格式版本无效")
                 self.calibration_id = str(data["calibration_id"])
                 self.approved = data["approved"] is True
                 self.error = "" if self.approved else "打包标定尚未确认"

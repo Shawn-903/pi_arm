@@ -338,10 +338,20 @@ private:
   static double resolved_output_speed(double speed)
   {
     if (!valid_output_speed(speed)) {throw std::runtime_error("invalid output speed ceiling");}
-    return speed == 0.0 ? 0.08726646259971647 : speed;
+    return speed == 0.0 ? kMaxRotVelRadps : speed;
   }
 
-  std::vector<double> direct_targets(const DirectMove::Goal & request) const
+  pi_arm_transmission::CableMotion::History j2_history(
+    const pi_arm_interfaces::msg::HardwareState & state) const
+  {
+    if (!j2_) {return {};}
+    if (state.model_output_positions_rad.size() != 6 || state.positions.size() != 6) {return {};}
+    return pi_arm_transmission::CableMotion(*cable_, j2_.get()).from_feedback(
+      state.model_output_positions_rad[1], state.positions[1]);
+  }
+
+  std::vector<double> direct_targets(const DirectMove::Goal & request,
+    const pi_arm_interfaces::msg::HardwareState & feedback) const
   {
     if (!request.output_space) {return request.positions;}
     const std::vector<std::string> names{
@@ -351,8 +361,11 @@ private:
     }
     pi_arm_transmission::Vector6 output{}, joint{};
     std::copy(request.positions.begin(), request.positions.end(), output.begin());
+    const auto history = j2_history(feedback);
+    const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), history);
+    if (j2_ && !history.valid) {throw std::runtime_error("CAN2 feedback unavailable");}
     if (!cable_->check_output_position_limits(output) ||
-      !cable_->output_to_joint_position(output, joint)) {
+      !motion.output_to_joint_position(output, joint)) {
       throw std::runtime_error("output target outside limits or inverse domain");
     }
     std::vector<double> result(joint.begin(), joint.end());
@@ -371,9 +384,11 @@ private:
       !std::all_of(hardware_.motor_fresh.begin(), hardware_.motor_fresh.end(), [](bool v) {return v;})) {
       throw std::runtime_error("preview requires fresh complete joint feedback");
     }
-    if (hardware_.velocities.size() != 6 ||
+    const bool verified = position_hold_ && position_hold_->from_arrival();
+    if (verified ? current_state_locked() != pi_arm_interfaces::msg::RobotState::READY :
+      (hardware_.velocities.size() != 6 ||
       !std::all_of(hardware_.velocities.begin(), hardware_.velocities.end(),
-        [this](double v) {return std::isfinite(v) && std::abs(v) <= still_velocity_;})) {
+        [this](double v) {return std::isfinite(v) && std::abs(v) <= still_velocity_;}))) {
       throw std::runtime_error("preview requires stationary feedback");
     }
     validate_direct_positions(joint_limits_, hardware_.joint_names, hardware_.positions, "preview start", true);
@@ -413,7 +428,7 @@ private:
         goal.joint_names = start.joint_names;
         goal.positions = request->positions;
         goal.output_space = mode == "output";
-        response->target_positions = direct_targets(goal);
+        response->target_positions = direct_targets(goal, start);
         validate_direct_positions(joint_limits_, start.joint_names, response->target_positions, "preview target");
         if (!valid_joint_goal(start.joint_names, response->target_positions, request->max_velocity)) {
           throw std::runtime_error("invalid joint speed");
@@ -507,7 +522,8 @@ private:
       }
       pi_arm_transmission::Vector6 target{}, output{};
       std::copy(response->target_positions.begin(), response->target_positions.end(), target.begin());
-      if (!cable_->joint_to_output_position(target, output) || !cable_->check_output_position_limits(output)) {
+      const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), j2_history(start));
+      if (!motion.joint_to_output_position(target, output) || !cable_->check_output_position_limits(output)) {
         throw std::runtime_error("preview output limit exceeded");
       }
       response->output_positions.assign(output.begin(), output.end());
@@ -528,7 +544,7 @@ private:
         };
       response->target_pose = fk(response->target_positions);
       if (!trajectory.points.empty()) {
-        prepare_trajectory(trajectory, output_speed, start);
+        response->output_positions[1] = prepare_trajectory(trajectory, output_speed, start);
         const auto original = trajectory.points;
         trajectory.points.clear();
         const double duration = rclcpp::Duration(original.back().time_from_start).seconds();
@@ -590,15 +606,17 @@ private:
     move_group_->setStartState(start);
   }
 
-  void prepare_trajectory(trajectory_msgs::msg::JointTrajectory & trajectory, double output_speed,
+  double prepare_trajectory(trajectory_msgs::msg::JointTrajectory & trajectory, double output_speed,
     const pi_arm_interfaces::msg::HardwareState & feedback)
   {
     validate_timed_trajectory(trajectory);
     if (trajectory.joint_names != feedback.joint_names) {
       throw std::runtime_error("trajectory requires canonical complete joint order");
     }
-    retime_trajectory(trajectory, feedback.positions, joint_limits_, *cable_,
-      protocol_ratios_, output_speed);
+    const auto history = j2_history(feedback);
+    if (j2_ && !history.valid) {throw std::runtime_error("missing J2 feedback for trajectory");}
+    return retime_trajectory(trajectory, feedback.positions, joint_limits_, *cable_,
+      protocol_ratios_, output_speed, j2_.get(), history);
     trajectory.header.stamp = rclcpp::Time(0, 0, get_clock()->get_clock_type());
   }
 
@@ -614,6 +632,8 @@ private:
     const auto & control = controls.front();
     if (control.joints.size() != 6U) {throw std::runtime_error("expected six actuator mappings");}
     for (size_t i = 0; i < 6; ++i) {
+      feedback_order_.push_back(control.joints[i].name);
+      motor_order_.push_back(std::stoi(control.joints[i].parameters.at("motor_id")));
       protocol_ratios_[i] = std::stod(control.joints[i].parameters.at("protocol_angle_ratio"));
       if (!std::isfinite(protocol_ratios_[i]) || protocol_ratios_[i] <= 0.0) {
         throw std::runtime_error("invalid protocol angle ratio");
@@ -622,6 +642,10 @@ private:
     cable_ = std::make_unique<pi_arm_transmission::CableKinematics>(
       pi_arm_transmission::load_cable_kinematics_config(
         control.hardware_parameters.at("cable_kinematics_file")));
+    const auto profile = control.hardware_parameters.find("j2_compensation_file");
+    if (profile != control.hardware_parameters.end()) {
+      j2_ = pi_arm_transmission::load_j2_prediction(profile->second);
+    }
     const auto robot_model = move_group_->getRobotModel();
     joint_limits_.clear();
     max_joint_velocity_limit_ = 0.0;
@@ -815,7 +839,8 @@ private:
   bool set_motion_armed(
     const bool armed, std::uint64_t lease_id, const std::string & stage,
     double max_output_velocity = 0.0, bool hold_position = false, std::string * detail = nullptr,
-    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max())
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+    bool explicit_stop = false)
   {
     // Serialize arm/release RPCs, including scope guards racing with Stop.
     std::lock_guard<std::mutex> gate_lock(motion_gate_mutex_);
@@ -835,6 +860,14 @@ private:
         hold_position = false;
       }
     }
+    // 取消回调与轨迹清理可能晚于停止服务。保持失败后仅允许显式重试，避免再次取点。
+    if (armed || explicit_stop) {failed_hold_.reset();}
+    const bool capture = !armed && hold_position && lease_id == 0U;
+    const auto capture_task = capture ? active_task_id() : 0U;
+    if (capture && failed_hold_ && failed_hold_->first == capture_task) {
+      if (detail) {*detail = failed_hold_->second;}
+      return false;
+    }
     const auto remaining = [this, deadline]() {
         const auto left = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now());
         return std::chrono::duration<double>(std::clamp(left.count(), 0.0, operation_timeout_));
@@ -852,9 +885,11 @@ private:
     request->hold_position = hold_position;
     request->max_output_velocity = max_output_velocity;
     request->lease_id = lease_id;
+    if (capture) {capture_task_id_.store(capture_task);}
     auto future = motion_arm_client_->async_send_request(request);
     if (future.wait_for(remaining()) != std::future_status::ready)
     {
+      if (capture) {failed_hold_.emplace(capture_task, "hardware motion service response timed out");}
       RCLCPP_ERROR(get_logger(), "motion gate timeout at %s", stage.c_str());
       if (detail) {*detail = "hardware motion service response timed out";}
       motion_arm_client_->remove_pending_request(future);
@@ -864,6 +899,7 @@ private:
     const auto response = future.get();
     if (detail) {*detail = response->message;}
     if (!response->success || response->armed != armed) {
+      if (capture) {failed_hold_.emplace(capture_task, response->message);}
       if (detail && response->success) {*detail = "hardware motion gate returned an unexpected armed state";}
       RCLCPP_ERROR(
         get_logger(), "motion gate rejected at %s: success=%d armed=%d message=%s",
@@ -914,6 +950,10 @@ private:
     MotionStopReason hardware_stop_reason = MotionStopReason::NONE;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
+      if (position_hold_ && hardware_.calibration_id != message->calibration_id) {
+        if (hold_in_session_) {position_hold_->fail("calibration changed during hold");}
+        else {position_hold_.reset();}
+      }
       hardware_ = *message;
       last_hardware_time_ = std::min(received, stamp);
       if (task_claimed_.load() && task_.joint_names == hardware_.joint_names &&
@@ -923,15 +963,16 @@ private:
           task_.position_errors.push_back(task_.target_positions[i] - hardware_.positions[i]);
         }
       }
-      if (arrival_window_ || session_hold_) {observe_position_locked();}
       const auto state = aggregate_state(hardware_, task_);
-      if (session_hold_ && state != pi_arm_interfaces::msg::RobotState::READY &&
-        state != pi_arm_interfaces::msg::RobotState::RUNNING)
-      {
-        session_hold_->fail("hardware unavailable during hold");
-      }
+      if (arrival_window_ || position_hold_) {observe_position_locked(state);}
       if (task_claimed_.load()) {
-        hardware_stop_reason = motion_stop_reason_for_robot_state(state);
+        // 保持核验失败已由硬件层关闭指令入口。不能把该回报再变成一次释放位置环的故障停止。
+        // 通信、使能和电机故障仍独立处理。
+        const bool stop_feedback = capture_task_id_.load() == task_.task_id &&
+          hardware_.motion_stop_failed && raw_feedback_healthy(hardware_) &&
+          hardware_.calibrated && hardware_.kinematics_valid && !hardware_.motion_stop_pending &&
+          !hardware_.control_permitted && hardware_.driver_mode == "MONITORING";
+        if (!stop_feedback) {hardware_stop_reason = motion_stop_reason_for_robot_state(state);}
         if (hardware_stop_reason == MotionStopReason::NONE && hardware_.rejected_motion_lease != 0U &&
           hardware_.rejected_motion_lease == task_.task_id &&
           task_.status == pi_arm_interfaces::msg::TaskState::RUNNING &&
@@ -958,7 +999,16 @@ private:
     if (age < 0.0 || age > hardware_timeout_) {
       return pi_arm_interfaces::msg::RobotState::DISCONNECTED;
     }
-    return aggregate_state(hardware_, task_);
+    const bool verified = position_hold_ && position_hold_->settled() &&
+      hardware_.motor_ages_sec.size() == ArrivalWindow::axes &&
+      age + *std::max_element(hardware_.motor_ages_sec.begin(), hardware_.motor_ages_sec.end()) <=
+      std::min(hardware_timeout_, ArrivalWindow::max_gap_sec);
+    const auto state = aggregate_state(hardware_, task_, verified);
+    using State = pi_arm_interfaces::msg::RobotState;
+    if (state == State::READY && position_hold_ && position_hold_->from_arrival() && !verified) {
+      return State::RUNNING;
+    }
+    return state;
   }
 
   static void invalidate_feedback(pi_arm_interfaces::msg::HardwareState & hardware)
@@ -972,15 +1022,25 @@ private:
     std::fill(hardware.motor_fresh.begin(), hardware.motor_fresh.end(), false);
   }
 
+  struct WindowFailure
+  {
+    std::uint64_t task_id;
+    const char * stage;
+    std::string reason;
+    ArrivalWindow window;
+  };
+
   void publish_state()
   {
     pi_arm_interfaces::msg::RobotState message;
+    std::vector<WindowFailure> failures;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
+      failures.swap(window_failures_);
       message.hardware = hardware_;
       message.task = task_;
       message.state = current_state_locked();
-      if (session_hold_) {message.hold_error = session_hold_->error();}
+      if (position_hold_) {message.hold_error = position_hold_->error();}
     }
     message.stamp = now();
     message.controller_instance_id = controller_instance_id_;
@@ -989,6 +1049,15 @@ private:
     }
     message.state_name = state_name(message.state);
     state_pub_->publish(message);
+    // 反馈回调只保留快照，日志格式化和写盘均在状态锁外执行。
+    for (const auto & failure : failures) {
+      std::ostringstream trace;
+      trace << "settling_window controller=" << controller_instance_id_
+            << " task=" << failure.task_id << " stage=" << failure.stage
+            << " reason=" << failure.reason << " still_rad_s=" << still_velocity_;
+      failure.window.write_trace(trace);
+      RCLCPP_WARN(get_logger(), "%s", trace.str().c_str());
+    }
   }
 
   void control_session(
@@ -1005,30 +1074,36 @@ private:
     if (request->operation == "acquire") {
       if (!control_token_.empty() || task_claimed_.load() || preview_active_.load() ||
         current_state_locked() != pi_arm_interfaces::msg::RobotState::READY) {return;}
-      session_hold_.emplace(new_arrival_window(), hardware_.joint_names, hardware_.positions);
+      // 手动步进每次都创建新会话。只交接已验证的保持窗口，令牌每次重新生成。
+      if (!position_hold_) {
+        position_hold_.emplace(new_arrival_window(), hardware_.joint_names, hardware_.positions);
+      }
       observe_position_locked();
-      if (!session_hold_->error().empty()) {
-        response->message = session_hold_->error();
-        session_hold_.reset();
+      if (!position_hold_) {return;}
+      if (!position_hold_->error().empty()) {
+        response->message = position_hold_->error();
+        position_hold_.reset();
         return;
       }
+      hold_in_session_ = true;
       control_token_ = controller_instance_id_ + ":" + std::to_string(++control_generation_);
     } else if (request->token.empty() || request->token != control_token_ ||
       now >= control_deadline_)
     {
       return;
     } else {
-      if (session_hold_) {
+      if (position_hold_) {
         observe_position_locked();
-        if (!session_hold_->error().empty()) {
+        if (!position_hold_->error().empty()) {
           response->code = 2001;
-          response->message = session_hold_->error();
+          response->message = position_hold_->error();
           return;
         }
       }
       if (request->operation == "release") {
         if (task_claimed_.load()) {response->message = "motion is still active"; return;}
-        session_hold_.reset();
+        hold_in_session_ = false;
+        if (position_hold_ && !position_hold_->from_arrival()) {position_hold_.reset();}
         control_token_.clear();
       } else if (request->operation != "renew") {
         response->code = 1004; response->message = "invalid control operation"; return;
@@ -1051,9 +1126,9 @@ private:
       return false;
     }
     std::unique_lock<std::mutex> state_lock(state_mutex_);
-    if (session_hold_) {
+    if (position_hold_) {
       observe_position_locked();
-      if (!session_hold_->error().empty()) {return false;}
+      if (!position_hold_ || !position_hold_->error().empty()) {return false;}
     }
     const auto state = current_state_locked();
     if (state != pi_arm_interfaces::msg::RobotState::READY) {
@@ -1084,8 +1159,9 @@ private:
     stop_requested_.store(false);
     stop_reason_.store(MotionStopReason::NONE);
     still_frames_.store(0);
-    session_hold_.reset();
-    task_has_session_ = !control_token_.empty();
+    position_hold_.reset();
+    hold_in_session_ = !control_token_.empty();
+    capture_task_id_.store(0U);
     task_.task_id = next_task_id_.fetch_add(1);
     task_.command = command;
     task_.status = pi_arm_interfaces::msg::TaskState::RUNNING;
@@ -1108,6 +1184,7 @@ private:
       task_id = task_.task_id;
       command = task_.command;
       task_.status = status;
+      if (status != pi_arm_interfaces::msg::TaskState::SUCCEEDED) {position_hold_.reset();}
       task_.progress = status == pi_arm_interfaces::msg::TaskState::SUCCEEDED ? 1.0F : task_.progress;
       task_.code = code;
       task_.message = message;
@@ -1137,8 +1214,67 @@ private:
     return ArrivalWindow(arrival_stable_time_, goal_position_tolerance_, arrival_span_, arrival_drift_);
   }
 
+  SettlingFeedback settling_feedback_locked() const
+  {
+    const auto & hw = hardware_;
+    SettlingFeedback result;
+    result.still_speed = still_velocity_;
+    const auto joint = std::find(hw.moving.begin(), hw.moving.end(), true);
+    if (joint != hw.moving.end()) {
+      result.moving_joint = static_cast<int>(joint - hw.moving.begin()) + 1;
+    }
+    for (std::size_t i = 0; i < ArrivalWindow::axes; ++i) {
+      result.motors[i].moving = hw.motor_moving[i];
+      result.motors[i].id = hw.motor_ids[i];
+      result.motors[i].position = hw.raw_output_positions_rad[i];
+    }
+    // 从实测关节速度还原输出轴速度。用反解雅可比的最大增益约束该轴对所有关节的影响。
+    pi_arm_transmission::Vector6 q{}, dq{}, speeds{};
+    std::copy(hw.positions.begin(), hw.positions.end(), q.begin());
+    std::copy(hw.velocities.begin(), hw.velocities.end(), dq.begin());
+    if (!cable_) {return result;}
+    const pi_arm_transmission::CableMotion motion(*cable_, j2_.get(), j2_history(hw));
+    if (!motion.joint_to_output_velocity(q, dq, speeds)) {return result;}
+    for (std::size_t i = 0; i < ArrivalWindow::axes; ++i) {
+      pi_arm_transmission::Vector6 unit{}, mapped{};
+      unit[i] = 1.0;
+      if (!motion.output_to_joint_velocity(q, unit, mapped)) {continue;}
+      auto & motor = result.motors[i];
+      motor.speed = speeds[i];
+      for (const double value : mapped) {
+        motor.joint_gain = std::max(motor.joint_gain, std::abs(value));
+      }
+    }
+    return result;
+  }
+
   // 硬件回调同时服务到位和保持，避免遗漏两次状态发布之间的短时超差。
   void observe_position_locked()
+  {
+    observe_position_locked(aggregate_state(hardware_, task_));
+  }
+
+  void observe_position_locked(uint8_t state)
+  {
+    const bool watching = position_hold_ && position_hold_->error().empty();
+    using State = pi_arm_interfaces::msg::RobotState;
+    if (state != State::READY && state != State::RUNNING) {
+      if (arrival_window_) {arrival_window_->reset("hardware unavailable during arrival");}
+      if (watching) {position_hold_->fail("hardware unavailable during hold");}
+    } else {
+      update_position_locked();
+    }
+    if (watching && !position_hold_->error().empty()) {
+      if (!hold_in_session_) {
+        // 空闲时断流、失能或故障使原参考作废。恢复后重新走首次准入检查。
+        position_hold_.reset();
+      } else {
+        window_failures_.push_back({task_.task_id, "hold", position_hold_->error(), position_hold_->window()});
+      }
+    }
+  }
+
+  void update_position_locked()
   {
     const auto & hw = hardware_;
     const auto valid = [](const auto & flags) {
@@ -1147,10 +1283,14 @@ private:
       };
     const auto invalidate = [this]() {
         if (arrival_window_) {arrival_window_->reset();}
-        if (session_hold_) {session_hold_->fail("invalid or stale hold feedback");}
+        if (position_hold_) {position_hold_->fail("invalid or stale hold feedback");}
       };
-    if (!hw.connected || !hw.kinematics_valid || !hw.control_permitted ||
+    if (!hw.connected || !hw.calibrated || !hw.kinematics_valid || !hw.control_permitted ||
       hw.motion_stop_failed || hw.motion_stop_pending ||
+      hw.joint_names != feedback_order_ || hw.motor_ids != motor_order_ ||
+      hw.raw_output_positions_rad.size() != ArrivalWindow::axes ||
+      !std::all_of(hw.raw_output_positions_rad.begin(), hw.raw_output_positions_rad.end(),
+        [](double value) {return std::isfinite(value);}) ||
       !valid(hw.fresh) || !valid(hw.motor_fresh) || !valid(hw.enabled) || !valid(hw.motor_enabled) ||
       hw.positions.size() != ArrivalWindow::axes || hw.velocities.size() != ArrivalWindow::axes ||
       hw.moving.size() != ArrivalWindow::axes || hw.motor_moving.size() != ArrivalWindow::axes ||
@@ -1168,13 +1308,15 @@ private:
       invalidate();
       return;
     }
+    const auto feedback = settling_feedback_locked();
     if (arrival_window_) {
       if (hw.joint_names != task_.joint_names) {arrival_window_->reset(); return;}
-      arrival_window_->update(stamp.seconds(), oldest, task_.position_errors, hw.velocities);
+      arrival_window_->update(stamp.seconds(), oldest, task_.position_errors, hw.velocities,
+        false, feedback);
     }
-    if (session_hold_) {
-      session_hold_->update(stamp.seconds(), oldest, hw.joint_names, hw.positions,
-        hw.velocities, reports_motion(hw));
+    if (position_hold_) {
+      position_hold_->update(stamp.seconds(), oldest, hw.joint_names, hw.positions,
+        hw.velocities, feedback, !hold_in_session_ && !task_claimed_.load());
     }
   }
 
@@ -1189,11 +1331,11 @@ private:
       if ((now() - last_hardware_time_).seconds() > std::min(hardware_timeout_, ArrivalWindow::max_gap_sec)) {
         arrival_window_->reset();
       }
-      if (arrival_window_->reached() && !reports_motion(hardware_) &&
+      if (arrival_window_->settled() &&
         (!retained_at || last_hardware_time_ > *retained_at))
       {
         observe_position_locked();
-        if (arrival_window_->reached()) {
+        if (arrival_window_->settled()) {
           if (!retained_at) {
             // 保持应答后复核一帧新反馈，沿用原窗口和截止时刻。
             const auto id = task_.task_id;
@@ -1204,9 +1346,7 @@ private:
             if (!retained) {hold_failed = std::chrono::steady_clock::now() < deadline; break;}
             continue;
           }
-          if (task_has_session_) {
-            session_hold_.emplace(std::move(*arrival_window_), task_.joint_names, task_.target_positions);
-          }
+          position_hold_.emplace(std::move(*arrival_window_), task_.joint_names, task_.target_positions);
           arrival_window_.reset();
           return true;
         }
@@ -1216,8 +1356,11 @@ private:
       lock.lock();
     }
     if (!hold_failed) {
-      blocker = !arrival_window_->reached() ? arrival_window_->blocker() :
-        (reports_motion(hardware_) ? "motion flags not clear" : "no fresh feedback after hold");
+      blocker = !arrival_window_->settled() ? arrival_window_->blocker() :
+        "no fresh feedback after hold";
+    }
+    if (!stop_requested_.load()) {
+      window_failures_.push_back({task_.task_id, "arrival", blocker, std::move(*arrival_window_)});
     }
     arrival_window_.reset();
     task_.arrival_state = "not_reached";
@@ -1429,7 +1572,7 @@ private:
     const rclcpp_action::GoalUUID &, std::shared_ptr<const DirectMove::Goal> goal)
   {
     std::vector<double> targets;
-    try {targets = direct_targets(*goal);} catch (const std::exception &) {
+    try {targets = direct_targets(*goal, hardware_snapshot());} catch (const std::exception &) {
       return rclcpp_action::GoalResponse::REJECT;
     }
     if (!valid_output_speed(goal->max_output_velocity) ||
@@ -1660,7 +1803,7 @@ private:
   {
     publish_feedback<DirectMove>(handle, 0.0F, "running");
     const auto request = handle->get_goal();
-    const auto targets = direct_targets(*request);
+    const auto targets = direct_targets(*request, hardware_snapshot());
     Follow::Goal goal;
     trajectory_msgs::msg::JointTrajectoryPoint point;
     double duration = 0.1;
@@ -2147,8 +2290,8 @@ private:
     control_token_.clear();
     {
       std::lock_guard<std::mutex> state_lock(state_mutex_);
-      session_hold_.reset();
-      task_has_session_ = false;
+      position_hold_.reset();
+      hold_in_session_ = false;
     }
     if (shutting_down_.load() && reason != MotionStopReason::NODE_SHUTDOWN) {
       if (detail) {*detail = "controller is shutting down";}
@@ -2159,7 +2302,8 @@ private:
     record_stop_reason(reason);
     const bool already_stopping = stop_requested_.exchange(true);
     const bool hold = holds_position_on_stop(stop_reason_.load());
-    bool stopped = set_motion_armed(false, 0U, "stop_or_cancel", 0.0, hold, detail);
+    bool stopped = set_motion_armed(false, 0U, "stop_or_cancel", 0.0, hold, detail,
+      std::chrono::steady_clock::time_point::max(), reason == MotionStopReason::STOP_SERVICE);
     if (stopped && reason == MotionStopReason::STOP_SERVICE && !hold) {
       if (detail) {*detail = "fault stop acknowledged; position hold NOT confirmed";}
       stopped = false;
@@ -2214,10 +2358,14 @@ private:
   double arrival_drift_;
   double arrival_timeout_;
   std::optional<ArrivalWindow> arrival_window_;
-  std::optional<SessionHold> session_hold_;
-  bool task_has_session_{false};
+  std::optional<SessionHold> position_hold_;
+  std::vector<WindowFailure> window_failures_;
+  bool hold_in_session_{false};
   std::map<std::string, JointLimits> joint_limits_;
   std::unique_ptr<pi_arm_transmission::CableKinematics> cable_;
+  std::unique_ptr<const pi_arm_transmission::J2Prediction> j2_;
+  std::vector<std::string> feedback_order_;
+  std::vector<int32_t> motor_order_;
   pi_arm_transmission::Vector6 protocol_ratios_{};
   double max_joint_velocity_limit_{0.0};
   double max_joint_acceleration_limit_{0.0};
@@ -2232,6 +2380,8 @@ private:
   std::mutex follow_mutex_;
   std::mutex command_mutex_;
   std::mutex motion_gate_mutex_;
+  std::optional<std::pair<std::uint64_t, std::string>> failed_hold_;
+  std::atomic_uint64_t capture_task_id_{0};
   std::mutex worker_mutex_;
   std::condition_variable worker_ready_;
   size_t pending_workers_{0};

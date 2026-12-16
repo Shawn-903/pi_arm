@@ -107,6 +107,7 @@
       selected,
       lastAngles,
       gate.fresh,
+      gate.packingNoise,
       error,
       codes,
       latest?.motor_has_error,
@@ -126,30 +127,20 @@
     const warnings = manifest.joint_names.map((name, i) => {
       const lim = manifest.limits_rad[name];
       return (
-        valid &&
+        valid && !gate.packingNoise &&
         (lastAngles[i] * RAD < lim.lower - 1e-8 ||
           lastAngles[i] * RAD > lim.upper + 1e-8)
       );
     });
+    const bodyColor = valid ? 0x397de2 : 0xa6b0bd;
     for (const mesh of meshes) {
       const i = mesh.userData.axis;
-      const color =
+      mesh.material.color.setHex(
         i >= 0 && faults[i]
           ? 0xd85c5c
           : i >= 0 && warnings[i]
             ? 0xda9a38
-            : i === selected && selected >= 0
-              ? 0x397de2
-              : !valid
-                ? 0xa6b0bd
-                : i < 0
-                  ? 0x4b5d72
-                  : i % 2 === 0
-                    ? 0x8197b1
-                    : 0xc4d1df;
-      mesh.material.color.setHex(color);
-      mesh.material.emissive.setHex(
-        i === selected && selected >= 0 ? 0x102a53 : 0x000000,
+            : bodyColor,
       );
     }
     jointButtons.forEach((button, i) => {

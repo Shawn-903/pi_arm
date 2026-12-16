@@ -83,6 +83,8 @@ class Fixture(Node):
             response.success=False;response.armed=False;response.message='synthetic arm rejection'
         elif not request.armed and request.hold_position and self.mode in ('hold_failure','retain_hold_failure','timeout_hold_failure'):
             self.hold_failed=True
+            if self.mode == 'hold_failure':
+                time.sleep(.15)  # 在停止应答之前送达保持未确认状态。
             response.success=False;response.armed=False;response.message='synthetic hold ACK loss'
         else:
             response.success=True;response.armed=request.armed;response.message='synthetic arm service'
@@ -139,15 +141,31 @@ class Fixture(Node):
         m.error_codes=[0]*6;m.ages_sec=[0.]*6;m.motor_ids=list(range(1,7))
         m.motor_enabled=[True]*6;m.motor_errors=[False]*6;m.motor_moving=[False]*6
         if self.mode == 'flag' and self.sent_at and time.monotonic() - self.sent_at < .4:
-            m.motor_moving[5] = True
+            m.moving[5] = True
         m.motor_fresh=[True]*6;m.motor_error_codes=[0]*6;m.motor_ages_sec=[0.]*6
         if self.faulted:m.errors[0]=True;m.motor_errors[0]=True
-        m.calibrated=True;m.kinematics_valid=True;m.control_permitted=True
+        m.control_permitted = True
+        if self.mode == 'hold_failure' and self.hold_failed:
+            m.motion_stop_failed = True
+            m.driver_mode = 'MONITORING'
+            m.control_permitted = False
+            m.errors = [True]*6
+        m.calibrated=True;m.kinematics_valid=True
         if self.rejected_lease:
             m.rejected_motion_lease=self.rejected_lease
             m.diagnostic='J3 轨迹采样越界'
             m.control_permitted=False
         m.raw_protocol_positions_deg=[0.]*6;m.raw_output_positions_rad=[0.]*6
+        if self.mode == 'can3_jitter' and self.goal and self.sent_at:
+            self.jitter_frame += 1
+            phase = self.jitter_frame % 13
+            excursion = math.radians({1: .030278, 2: .007222, 6: .005}.get(phase, 0.))
+            m.motor_moving[2] = True
+            m.raw_output_positions_rad[2] = excursion
+            m.raw_protocol_positions_deg[2] = -math.degrees(excursion) * 36.
+            m.positions[2] = self.positions[2] - excursion * 32.5 / 51.75
+            if phase == 1:
+                m.velocities[2] = -math.radians(1. / 36.) * 32.5 / 51.75
         self.pub.publish(m)
 
 
@@ -160,7 +178,8 @@ def await_future(f,timeout=10):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--case', choices=('all', 'feedback'), default='all')
+    parser.add_argument('--case', choices=('all', 'feedback', 'settling'), default='all')
+    parser.add_argument('--cable-model', type=Path, help='Cable model to load in the mock manager')
     args = parser.parse_args()
     assert os.environ.get('ROS_DOMAIN_ID')=='82','Run only in isolated domain 82'
     rclpy.init(domain_id=82)
@@ -168,8 +187,9 @@ def main():
     thread=threading.Thread(target=executor.spin,daemon=True);thread.start()
     desc=Path(get_package_share_directory('pi_arm_description'))
     moveit=Path(get_package_share_directory('pi_arm_moveit_config'))
+    model = args.cable_model.resolve(strict=True) if args.cable_model else desc/'config/cable_kinematics.yaml'
     params={
-        'robot_description':xacro.process_file(str(desc/'urdf/pi_arm.urdf.xacro'),mappings={'backend':'mock','cable_kinematics_file':str(desc/'config/cable_kinematics.yaml')}).toxml(),
+        'robot_description':xacro.process_file(str(desc/'urdf/pi_arm.urdf.xacro'),mappings={'backend':'mock','cable_kinematics_file':str(model)}).toxml(),
         'robot_description_semantic':(moveit/'config/pi_arm.srdf').read_text(),
         'robot_description_kinematics':yaml.safe_load((moveit/'config/kinematics.yaml').read_text()),
         'robot_description_planning':yaml.safe_load((moveit/'config/joint_limits.yaml').read_text()),
@@ -209,6 +229,63 @@ def main():
             print('PASS missing or republished stale feedback is invalidated; fresh samples recover', flush=True)
             if args.case == 'feedback':
                 return
+            # CAN3 运动标志持续置位，反馈含不规则微动与孤立速度脉冲。
+            assert node.control.wait_for_service(timeout_sec=5)
+            node.goal = None
+            node.mode = 'can3_jitter'
+            lease = await_future(node.control.call_async(ControlSession.Request(operation='acquire', name='P3')))
+            assert lease.success, lease
+            for target in (0.1, 0.0):
+                goal = DirectMove.Goal(joint_names=NAMES, positions=[0.]*6, control_token=lease.token,
+                                       max_velocity=math.radians(1.), max_output_velocity=math.radians(1.))
+                goal.positions[2] = math.radians(target)
+                handle = await_future(node.client.send_goal_async(goal))
+                assert handle.accepted, node.result_state
+                result = await_future(handle.get_result_async(), 4)
+                assert result.status == GoalStatus.STATUS_SUCCEEDED, result
+                time.sleep(.45)
+                state = node.result_state
+                assert state.hardware.motor_moving[2] and not any(state.hardware.moving)
+                assert state.state == state.READY and not state.hold_error, state
+                assert await_future(node.control.call_async(ControlSession.Request(
+                    operation='renew', token=lease.token))).success
+            assert await_future(node.control.call_async(ControlSession.Request(
+                operation='release', token=lease.token))).success
+            time.sleep(.2)
+            # 手动 J2 步进释放会话后，CAN3 标志仍在。再次取得控制权也不能丢掉停稳窗口。
+            assert node.result_state.state == RobotState.READY and node.result_state.hardware.motor_moving[2]
+            next_lease = await_future(node.control.call_async(ControlSession.Request(operation='acquire', name='J2')))
+            assert next_lease.success and next_lease.token != lease.token
+            goal.positions[1] = math.radians(2.)
+            goal.control_token = next_lease.token
+            handle = await_future(node.client.send_goal_async(goal))
+            assert handle.accepted, node.result_state
+            result = await_future(handle.get_result_async(), 4)
+            assert result.status == GoalStatus.STATUS_SUCCEEDED, result
+            assert await_future(node.control.call_async(ControlSession.Request(
+                operation='release', token=next_lease.token))).success
+            time.sleep(.25)
+            assert node.result_state.state == RobotState.READY
+            node.positions[2] += math.radians(.25)
+            time.sleep(.18)
+            assert node.result_state.state != RobotState.READY
+            assert not await_future(node.control.call_async(ControlSession.Request(
+                operation='acquire', name='displaced'))).success
+            node.positions[2] -= math.radians(.25)
+            time.sleep(.45)
+            assert node.result_state.state == RobotState.READY
+            node.feedback_timer.cancel()
+            assert not wait_connected(False).hardware.control_permitted
+            node.feedback_timer.reset()
+            assert wait_connected(True).state == RobotState.RUNNING, 'stale hold must not survive feedback loss'
+            node.mode = 'offset'
+            node.goal = None
+            node.positions = [0.]*6
+            node.arm_requests.clear()
+            node.events.clear()
+            print('PASS CAN3 jitter / session release / next J2 step / idle displacement / feedback loss', flush=True)
+            if args.case == 'settling':
+                return
             time.sleep(.2)
             preview=PreviewMotion.Request(mode='output', positions=[0.]*6, max_velocity=math.radians(1))
             answer=await_future(node.preview.call_async(preview))
@@ -238,7 +315,10 @@ def main():
                 print('PASS failure cleanup',mode,node.arm_requests,flush=True)
 
             for mode in ('offset','settle','jitter','flag','drift','controller_tolerance','timeout_hold_failure'):
-                node.mode=mode;node.goal=None;node.positions=[0.]*6;node.sent_at=0
+                # 保留上一例的停稳位置，下一条模拟轨迹负责回零。
+                if node.mode == 'jitter':
+                    node.positions[2] -= math.radians(.1)
+                node.mode=mode;node.goal=None;node.sent_at=0
                 node.arm_requests.clear();node.events.clear()
                 deadline=time.monotonic()+5
                 while (node.result_state is None or node.result_state.state_name!='READY') and time.monotonic()<deadline:time.sleep(.05)
@@ -301,6 +381,7 @@ def main():
                 assert wrapped.status==(GoalStatus.STATUS_CANCELED if mode=='action_cancel' else
                                         GoalStatus.STATUS_ABORTED),(mode,wrapped)
                 if mode=='hold_failure':
+                    assert len(holds) == 1, ('unexpected recapture or release', holds)
                     assert not result.success and result.code==3006 and result.message=='synthetic hold ACK loss',result
                 elif mode=='hardware_fault':assert not result.success and result.code==3102,result
                 elif mode=='command_rejected':

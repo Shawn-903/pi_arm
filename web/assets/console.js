@@ -96,7 +96,6 @@
   }
   function refresh(state, { fresh, permitted, connectionState }) {
     fresh = Boolean(fresh && state?.state_available !== false);
-    window.PiArmViewer?.refresh(state, { fresh, connectionState });
     const connected = connectionState === "connected";
     const valid = Boolean(fresh && state?.kinematics_valid);
     const mode = !fresh
@@ -146,6 +145,7 @@
           state.motion_stop_failed || state.execution?.stop_unconfirmed),
     );
     const packingNoise = valid && !fault && isPackingLimitNoise(state);
+    window.PiArmViewer?.refresh(state, { fresh, connectionState, packingNoise });
     const problem = fresh && !packingNoise &&
       state.kinematics_error?.code && state.kinematics_error.code !== "NONE";
     const notice = document.getElementById("operatorNotice");

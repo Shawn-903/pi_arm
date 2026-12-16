@@ -133,12 +133,12 @@ def test_movejs_reports_the_invalid_waypoint_and_ros_duration_before_acceptance(
             dict(cmd="movejs", params=dict(targets=targets, dt=dt))))))
 
     with pytest.raises(ProtocolError, match="轨迹点 2.*J5"):
-        send([[0.0]*6, [0, 0, 0, 0, -60.001, 0]], 1000)
+        send([[0.0]*6, [0, 0, 0, 0, -121.001, 0]], 1000)
     with pytest.raises(ProtocolError, match="总时长"):
         send([[0.0]*6], 2**31 * 1000)
     assert bridge.goals == []
-    send([[0, 0, 0, 0, -60, 0]], 1000)
-    assert bridge.goals[0][1].trajectory.points[0].positions[4] == pytest.approx(-1.047197551, abs=1e-15)
+    send([[0, 0, 0, 0, -121, 0]], 1000)
+    assert bridge.goals[0][1].trajectory.points[0].positions[4] == pytest.approx(-2.111848394913139, abs=1e-12)
 
 
 def test_multi_joint_direct_move_returns_task_id():
@@ -223,7 +223,7 @@ def test_axis_test_requires_dedicated_commissioning_mode():
         )))
 
 
-@pytest.mark.parametrize('speed', [None, 10.0, 10.001])
+@pytest.mark.parametrize('speed', [None, 3.0, 10.0, 10.001])
 @pytest.mark.parametrize('command,params,key,attribute', [
     ('motor_move', {'joint_id':1,'target_angle':1}, 'max_speed', 'max_velocity'),
     ('move', {'targets':[0]*6}, 'max_speed', 'max_velocity'),
@@ -242,4 +242,7 @@ def test_angular_speed_defaults_and_boundary(command, params, key, attribute, sp
         assert not bridge.goals
     else:
         asyncio.run(CommandGateway(bridge).dispatch(request))
-        assert getattr(bridge.goals[0][1],attribute) == pytest.approx(math.radians(5 if speed is None else speed))
+        default = 5 if key == 'angular_vel' else 10
+        goal = bridge.goals[0][1]
+        assert getattr(goal, attribute) == pytest.approx(math.radians(default if speed is None else speed))
+        assert goal.max_output_velocity == pytest.approx(math.radians(params.get("output_speed_limit", 10)))

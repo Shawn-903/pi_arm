@@ -180,6 +180,7 @@ void PiArmSystem::parse_configuration()
   backend_config_.can_interface = string_parameter_or(parameters, "can_interface", "can0");
   backend_config_.cable_kinematics_file =
     string_parameter_or(parameters, "cable_kinematics_file", "");
+  backend_config_.j2_compensation_file = string_parameter_or(parameters, "j2_compensation_file", "");
   backend_config_.calibration_file =
     string_parameter_or(parameters, "calibration_file", "");
   backend_config_.software_zero_file =
@@ -384,6 +385,10 @@ void PiArmSystem::start_auxiliary_node()
   node_ = std::make_unique<rclcpp::Node>(node_name_);
   state_publisher_ = node_->create_publisher<pi_arm_interfaces::msg::HardwareState>(
     "/pi_arm/hardware_state", rclcpp::SensorDataQoS());
+  if (!backend_config_.j2_compensation_file.empty()) {
+    prediction_publisher_ = node_->create_publisher<sensor_msgs::msg::JointState>(
+      "/pi_arm/predicted_joint_states", 5);
+  }
   create_management_service(
     "/pi_arm/hardware/disable_motor", pi_arm_can::ManagementOperation::MOTOR_OFF);
   create_management_service(
@@ -458,6 +463,7 @@ void PiArmSystem::stop_auxiliary_node() noexcept
   state_timer_.reset();
   state_group_.reset();
   state_publisher_.reset();
+  prediction_publisher_.reset();
   if (executor_ && node_) {
     executor_->remove_node(node_->get_node_base_interface());
   }
@@ -513,6 +519,16 @@ void PiArmSystem::publish_hardware_state()
     sample.connected = false;
   }
   auto message = make_hardware_state_message(sample, joint_names_, backend_config_, stamp);
+  if (prediction_publisher_ && sample.connected && sample.calibrated && sample.kinematics_valid &&
+    sample.fresh.size() == 6 && std::all_of(sample.fresh.begin(), sample.fresh.end(),
+      [](bool fresh) {return fresh;}))
+  {
+    sensor_msgs::msg::JointState prediction;
+    prediction.header.stamp = stamp;
+    prediction.name = joint_names_;
+    prediction.position = sample.positions_rad;
+    prediction_publisher_->publish(prediction);
+  }
   state_publisher_->publish(std::move(message));
 }
 

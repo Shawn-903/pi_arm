@@ -24,6 +24,7 @@ using detail::kAxisCount;
 using detail::log_write_reject;
 using detail::to_vector;
 using detail::validate_backend_config;
+using pi_arm_transmission::CableMotion;
 
 namespace
 {
@@ -63,6 +64,9 @@ RealBackend::RealBackend(BackendConfig config)
     pi_arm_transmission::load_cable_kinematics_config(config_.cable_kinematics_file))
 {
   validate_backend_config(config_);
+  if (!config_.commissioning) {
+    j2_ = pi_arm_transmission::load_j2_prediction(config_.j2_compensation_file);
+  }
   calibration_ = load_pack_reference_calibration(
     config_.calibration_file, config_.cable_kinematics_file, config_.actuators, kinematics_);
   if (!config_.software_zero_file.empty()) {
@@ -88,6 +92,7 @@ RealBackend::~RealBackend()
 
 void RealBackend::configure()
 {
+  j2_history_ = {};
   for (auto & detector : motor_motion_detectors_) {detector.reset();}
   for (auto & detector : joint_motion_detectors_) {detector.reset();}
   pi_arm_can::DriverConfig driver_config;
@@ -144,6 +149,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       for (auto & detector : motor_motion_detectors_) {detector.reset();}
       for (auto & detector : joint_motion_detectors_) {detector.reset();}
       position_initialized_ = false;
+      j2_history_ = {};
       last_read_generation_ = generation;
     }
     const auto snapshot = driver_->snapshot();
@@ -257,6 +263,12 @@ bool RealBackend::read(HardwareSample & sample) noexcept
 
     const bool all_angles_valid =
       std::all_of(angle_valid.begin(), angle_valid.end(), [](const bool value) {return value;});
+    if (!motor_fresh[1] || !sample.connected || !sample.calibrated) {j2_history_ = {};}
+    if (motor_fresh[1] && sample.connected && sample.calibrated) {
+      j2_history_ = CableMotion(kinematics_, j2_.get(), j2_history_).observed(
+        model_output_positions[1]);
+    }
+    const CableMotion motion(kinematics_, j2_.get(), j2_history_);
     if (calibration_.valid && all_angles_valid) {
       auto status = kinematics_.check_output_feedback_limits(
         model_output_positions, config_.joint_feedback_tolerances_rad);
@@ -276,7 +288,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
           "] rad; propagated joint feedback allowance also exceeded";
       } else {
         pi_arm_transmission::Vector6 recovered{};
-        status = kinematics_.output_to_joint_position(model_output_positions, recovered);
+        status = motion.output_to_joint_position(model_output_positions, recovered);
         if (!status) {
           sample.kinematics_error_code = pi_arm_transmission::to_string(status.error);
           sample.kinematics_error_axis = static_cast<std::int32_t>(status.axis);
@@ -338,7 +350,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       velocity_valid.begin(), velocity_valid.end(), [](const bool value) {return value;});
     if (sample.kinematics_valid && all_velocities_valid) {
       pi_arm_transmission::Vector6 recovered_velocity{};
-      const auto status = kinematics_.output_to_joint_velocity(
+      const auto status = motion.output_to_joint_velocity(
         last_joint_positions_rad_, output_velocities, recovered_velocity);
       if (!status) {
         sample.kinematics_valid = false;
@@ -358,7 +370,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
         for (std::size_t motor = 0; motor < kAxisCount; ++motor) {
           pi_arm_transmission::Vector6 basis{}, mapped{};
           basis[motor] = 1.0;
-          const auto resolution_status = kinematics_.output_to_joint_velocity(
+          const auto resolution_status = motion.output_to_joint_velocity(
             last_joint_positions_rad_, basis, mapped);
           for (std::size_t joint = 0; joint < kAxisCount; ++joint) {
             const double gain = resolution_status ? std::abs(mapped[joint]) : nan;
@@ -434,20 +446,22 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     const bool feedback_ready = active_.load() && sample.connected &&
       generation == driver_->connection_generation() && !sample.teaching_active &&
       config_.allow_real_control && calibration_.valid && sample.kinematics_valid &&
-      all_fresh && !any_motor_error && !stopping && !stop_failed && !rejected;
-    sample.control_permitted = feedback_ready && all_enabled;
+      all_fresh && !any_motor_error && !stopping &&
+      stop_status != pi_arm_can::MotionStopStatus::FAILED && !rejected;
+    sample.control_permitted = feedback_ready && all_enabled && !hold_failure;
 
     feedback_generation_.store(generation);
     control_permitted_.store(sample.control_permitted);
     const auto held = held_motor_mask_.load();
-    const bool confirmed_hold = feedback_ready && held != 0 && held == enabled_mask;
+    // 已应答但尚未证实静止的保持禁止派发。只要硬件健康，读循环不释放保持。
+    const bool retained_hold = feedback_ready && held != 0 && held == enabled_mask;
     const bool commissioning_hold = config_.commissioning && held != 0 &&
       all_fresh && !any_motor_error && !stop_failed &&
       std::all_of(axis_test_commands_.begin(), axis_test_commands_.end(), [&](const auto & command) {
         const auto & state = snapshot.at(command.motor_id);
         return motor_is_enabled(state);
       });
-    if (!sample.control_permitted && !confirmed_hold && !axis_test_active_ && !commissioning_hold &&
+    if (!sample.control_permitted && !retained_hold && !axis_test_active_ && !commissioning_hold &&
       !(sample.teaching_active && !motion_write_gate_.armed())) {
       // Feedback, calibration and kinematics validity are independent of an
       // accepted motion lease. Losing any prerequisite revokes the lease and
@@ -614,11 +628,22 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
       return {true, false, "stop position already held"};  // 重复停止沿用已确认目标，保持固定参考。
     }
     // 用 A4 直接接替轨迹目标，使位置闭环保持连续；应答和新鲜静止反馈共同确认保持结果。
-    if (!driver_->hold_positions(commands, generation, detail)) {return fail(detail);}
+    const auto hold = driver_->hold_for_stop(commands, generation, detail);
+    if (hold == pi_arm_can::HoldStatus::FAILED) {return fail(detail);}
     if (!disabled.empty() && !still_disabled(driver_->snapshot())) {
       return fail("motor power state changed during hold");
     }
     normal_motion_sent_ = true;
+    if (hold == pi_arm_can::HoldStatus::SETTLING_TIMEOUT) {
+      if (config_.commissioning || generation != driver_->connection_generation()) {return fail(detail);}
+      const auto failure = std::make_shared<const std::string>(
+        "HOLD UNCONFIRMED: " + detail + "; A4 acknowledged, target retained; motion inhibited");
+      control_permitted_.store(false);
+      held_motor_mask_.store(hold_mask);
+      std::atomic_store(&stop_hold_failure_, failure);
+      ++stop_hold_epoch_;
+      return {false, false, *failure};
+    }
     std::atomic_store(&stop_hold_failure_, std::shared_ptr<const std::string>{});
     std::atomic_store(&rejected_motion_, std::shared_ptr<const RejectedMotion>{});
     held_motor_mask_.store(hold_mask);
@@ -713,9 +738,9 @@ MotionArmResult RealBackend::set_motion_armed(
   {
     return {false, false, "CAN driver is not available for motion arming"};
   }
-  const double speed_limit = max_output_velocity == 0.0 ? 0.08726646259971647 : max_output_velocity;
+  const double speed_limit = max_output_velocity == 0.0 ? kMaxOutputSpeedRadS : max_output_velocity;
   if (!std::isfinite(speed_limit) || speed_limit < 0.002908882086657216 ||
-    speed_limit > 0.17453292519943295) {
+    speed_limit > kMaxOutputSpeedRadS) {
     return {false, false, "output speed limit must be finite and within 1/6..10 deg/s"};
   }
   if (motion_write_gate_.armed()) {
@@ -741,7 +766,7 @@ MotionArmResult RealBackend::set_motion_armed(
 
 bool RealBackend::encode_position_targets(
   const pi_arm_transmission::Vector6 & joints, const pi_arm_transmission::Vector6 & outputs,
-  pi_arm_transmission::Vector6 & protocol_deg) const noexcept
+  const CableMotion & motion, pi_arm_transmission::Vector6 & protocol_deg) const noexcept
 {
   using pi_arm_transmission::Vector6;
   Vector6 ticks{}, nearest{};
@@ -762,7 +787,7 @@ bool RealBackend::encode_position_targets(
         if (!pi_arm_transmission::within_joint_bounds(encoded[i], limit.lower_position_rad,
             limit.upper_position_rad)) {return false;}
       }
-      if (!kinematics_.output_to_joint_position(encoded, recovered)) {return false;}
+      if (!motion.output_to_joint_position(encoded, recovered)) {return false;}
       for (size_t i = 0; i < kAxisCount; ++i) {
         if (!pi_arm_transmission::within_joint_bounds(recovered[i],
             config_.joint_lower_limits_rad[i], config_.joint_upper_limits_rad[i])) {return false;}
@@ -772,16 +797,14 @@ bool RealBackend::encode_position_targets(
   if (!valid(nearest)) {
     // CAN2 的一个刻度会带动其余绳索通道。先固定可表示的 J2，再计算其余轴的相邻刻度。
     double best = std::numeric_limits<double>::infinity();
-    pi_arm_transmission::Matrix6 gain{};
-    if (!kinematics_.jacobian(joints, gain)) {return false;}
     for (const double tick2 : {std::floor(ticks[1]), std::ceil(ticks[1])}) {
       auto adjusted = joints;
-      adjusted[1] = protocol_position_to_model_output_rad(tick2 / 100.0,
-        calibration_.software_output_offsets_rad[1], config_.actuators[1]) / gain[1][1];
+      adjusted[1] = motion.joint2(protocol_position_to_model_output_rad(tick2 / 100.0,
+        calibration_.software_output_offsets_rad[1], config_.actuators[1]));
       if (!pi_arm_transmission::within_joint_bounds(adjusted[1],
           config_.joint_lower_limits_rad[1], config_.joint_upper_limits_rad[1])) {continue;}
       Vector6 adjusted_outputs{}, adjusted_ticks{};
-      if (!kinematics_.joint_to_output_position(adjusted, adjusted_outputs)) {continue;}
+      if (!motion.joint_to_output_position(adjusted, adjusted_outputs)) {continue;}
       for (size_t i = 0; i < kAxisCount; ++i) {
         adjusted_ticks[i] = 100.0 * model_output_position_to_protocol_deg(adjusted_outputs[i],
           calibration_.software_output_offsets_rad[i], config_.actuators[i]);
@@ -891,7 +914,8 @@ bool RealBackend::write(
     }
 
     pi_arm_transmission::Vector6 output_positions{};
-    auto status = kinematics_.joint_to_output_position(joint_positions, output_positions);
+    const CableMotion motion(kinematics_, j2_.get(), j2_history_);
+    auto status = motion.joint_to_output_position(joint_positions, output_positions);
     if (!status) {
       return reject_sample(std::string("轨迹绳索位置换算失败：") +
         pi_arm_transmission::to_string(status.error) + "，轴 " + std::to_string(status.axis));
@@ -907,7 +931,7 @@ bool RealBackend::write(
     }
 
     pi_arm_transmission::Vector6 output_velocities{};
-    status = kinematics_.joint_to_output_velocity(
+    status = motion.joint_to_output_velocity(
       joint_positions, joint_velocities, output_velocities);
     if (!status) {
       return reject_sample(std::string("轨迹绳索速度换算失败：") +
@@ -915,7 +939,7 @@ bool RealBackend::write(
     }
 
     pi_arm_transmission::Vector6 protocol_deg{};
-    if (!encode_position_targets(joint_positions, output_positions, protocol_deg)) {
+    if (!encode_position_targets(joint_positions, output_positions, motion, protocol_deg)) {
       return reject_sample("CAN 位置分辨率内没有同时满足关节和输出轴限位的六轴目标");
     }
     std::vector<pi_arm_can::PositionCommand> commands;

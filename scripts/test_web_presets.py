@@ -38,9 +38,8 @@ def main():
         assert '100.700' in page.locator('#packingPoseStatus').inner_text()
         page.locator('#target2').fill('12')  # Named pose must not use editable joint targets.
         previous = page.evaluate('lastState.task.task_id')
-        assert page.locator('#presetSpeed').input_value() == '5'
-        page.locator('#presetSpeed').fill('10')
-        page.locator('#outputSpeedLimit').fill('10')
+        assert page.locator('#presetSpeed').input_value() == '10'
+        assert page.locator('#outputSpeedLimit').input_value() == '10'
         page.locator('#teachTab-step').click()
         packing_button.click()
         page.wait_for_function('id => lastState.task.task_id > id && lastState.task.status === 1', arg=previous)
@@ -50,7 +49,7 @@ def main():
         page.wait_for_function('lastState.robot_state === "READY" && [3,4].includes(lastState.task.status)')
         page.wait_for_timeout(600)
         page.wait_for_function('lastState.robot_state === "READY" && !document.getElementById("moveZeroPose").disabled')
-        packed = [0, 100.7, -85.6, 0, 0, 0]
+        packed = [0, 100.7, -171.2, 0, 0, 0]
         def move_and_check(button, target):
             previous = page.evaluate('lastState.task.task_id')
             button.click()

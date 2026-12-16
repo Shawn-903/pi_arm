@@ -9,6 +9,8 @@ import sqlite3
 import threading
 import uuid
 
+from pi_arm_websocket.joint_angles import program_archive
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -45,7 +47,8 @@ class Store:
     def program_list(self):
         with self.lock:
             return [
-                json.loads(row[0]) for row in self.db.execute("SELECT document FROM programs ORDER BY name")
+                program_archive(json.loads(row[0]), stored=True)
+                for row in self.db.execute("SELECT document FROM programs ORDER BY name")
             ]
 
     def program_get(self, identifier):
@@ -53,10 +56,10 @@ class Store:
             row = self.db.execute("SELECT document FROM programs WHERE id=?", (identifier,)).fetchone()
         if not row:
             raise ValueError("程序不存在")
-        return json.loads(row[0])
+        return program_archive(json.loads(row[0]), stored=True)
 
     def program_save(self, document, revision):
-        doc = json.loads(encode(document))
+        doc = program_archive(document)
         identifier = doc.get("id") or uuid.uuid4().hex
         with self.transaction() as db:
             row = db.execute("SELECT revision FROM programs WHERE id=?", (identifier,)).fetchone()

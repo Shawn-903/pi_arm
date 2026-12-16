@@ -24,9 +24,9 @@ def main():
         page.locator('[data-view-target="commissioning"]').click()
         button = page.locator('#setZeroReference')
         assert button.is_disabled()
-        expected = [0, 100.7, -85.6, 0, 0, 0]
+        expected = [0, 100.7, -171.2, 0, 0, 0]
         assert page.evaluate('lastState.mechanical_zero_joints_deg') == expected
-        assert page.locator('#zeroReferenceAngles').inner_text() == '0°，100.7°，-85.6°，0°，0°，0°'
+        assert page.locator('#zeroReferenceAngles').inner_text() == '0°，100.7°，-171.2°，0°，0°，0°'
         page.locator('#zeroReferenceConfirmed').check()
         page.wait_for_function('!document.getElementById("setZeroReference").disabled')
         button.click()

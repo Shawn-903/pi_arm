@@ -1,6 +1,5 @@
 """持久化示教点位；用版本号检查并发编辑，以文件锁和原子替换保护存档。"""
 from contextlib import contextmanager
-from copy import deepcopy
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -12,6 +11,7 @@ import uuid
 
 from .protocol import CODE_INVALID_PARAMS, CODE_STATE_UNAVAILABLE, ProtocolError
 from .frames import quaternion
+from .joint_angles import point_archive
 
 POINT_UNITS = {'joint': 'deg', 'cartesian': 'mm,deg'}
 
@@ -42,12 +42,12 @@ class PointStore:
 
     def _read(self):
         if not self.path.exists():
-            return dict(schema_version=1, revision=0, points=[])
+            return dict(schema_version=2, revision=0, points=[])
         try:
             if self.path.stat().st_size > 2*1024*1024:
                 raise ValueError('file too large')
-            data = json.loads(self.path.read_text())
-            if (data['schema_version'] != 1 or type(data['revision']) is not int or data['revision'] < 0 or
+            data = point_archive(json.loads(self.path.read_text()))
+            if (type(data['revision']) is not int or data['revision'] < 0 or
                     not isinstance(data['points'], list) or len(data['points']) > 500):
                 raise ValueError('invalid schema')
             ids = set()
@@ -141,11 +141,15 @@ class PointStore:
                 os.unlink(name)
 
     def import_points(self, document, revision, conflict='skip', *, commit=False):
-        if (not isinstance(document, dict) or document.get('schema_version') != 1 or
+        if (not isinstance(document, dict) or
                 not isinstance(document.get('points'), list) or len(document['points']) > 500 or
                 conflict not in ('skip', 'update')):
             raise ProtocolError(CODE_INVALID_PARAMS, '点位文件或冲突处理方式无效')
-        incoming, ids, names = deepcopy(document['points']), set(), set()
+        try:
+            incoming = point_archive(document)['points']
+        except ValueError as exc:
+            raise ProtocolError(CODE_INVALID_PARAMS, str(exc)) from exc
+        ids, names = set(), set()
         for point in incoming:
             self.validate(point)
             check_point_units(point)

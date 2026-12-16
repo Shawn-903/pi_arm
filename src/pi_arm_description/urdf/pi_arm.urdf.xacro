@@ -4,6 +4,7 @@
   <xacro:arg name="can_interface" default="can0" />
   <xacro:arg name="bitrate" default="1000000" />
   <xacro:arg name="cable_kinematics_file" default="" />
+  <xacro:arg name="j2_compensation_file" default="" />
   <xacro:arg name="calibration_file" default="" />
   <xacro:arg name="software_zero_file" default="" />
   <xacro:arg name="allow_real_control" default="false" />
@@ -58,7 +59,7 @@
     <parent link="base_link" />
     <child link="link_01" />
     <axis xyz="0 0 1" />
-    <limit lower="-3.141592654" upper="3.141592654" effort="20.0" velocity="0.1745329" />
+    <limit lower="-3.1590459461098" upper="3.1590459461098" effort="20.0" velocity="0.1745329" />
   </joint>
   <link name="link_02">
     <inertial>
@@ -87,8 +88,7 @@
     <parent link="link_01" />
     <child link="link_02" />
     <axis xyz="0 0 1" />
-    <!-- Operator-confirmed +/-100.7 deg; packing pose lies on this boundary. -->
-    <limit lower="-1.757546556759" upper="1.757546556759" effort="20.0" velocity="0.1745329" />
+    <limit lower="-1.7749998492783" upper="1.7749998492783" effort="20.0" velocity="0.1745329" />
   </joint>
   <link name="link_03">
     <inertial>
@@ -112,13 +112,16 @@
       </geometry>
     </collision>
   </link>
+  <!-- J3–J5 use total angles. Each physical stage rotates by half.
+       The active joint rotates a massless frame by q. A coaxial mimic
+       subtracts q/2 before the physical link, preserving its origin. -->
   <joint name="joint_03" type="revolute">
     <origin xyz="0.288 0 0" rpy="0 0 0" />
     <parent link="link_02" />
     <child link="link_03" />
     <axis xyz="0 0 1" />
-    <mimic joint="joint_04" multiplier="1.0" offset="0.0" />
-    <limit lower="-1.494001839708" upper="1.494001839708" effort="20.0" velocity="0.1745329" />
+    <mimic joint="joint_04" multiplier="0.5" offset="0.0" />
+    <limit lower="-1.5027284859672" upper="1.5027284859672" effort="20.0" velocity="0.1745329" />
   </joint>
   <link name="link_04">
     <inertial>
@@ -142,14 +145,22 @@
       </geometry>
     </collision>
   </link>
+  <link name="total_04" />
   <joint name="joint_04" type="revolute">
     <origin xyz="0.0591 0 0" rpy="0 0 0" />
     <parent link="link_03" />
-    <child link="link_04" />
+    <child link="total_04" />
     <axis xyz="0 0 1" />
 
-    <!-- Operator-confirmed +/-85.6 deg; joint_03 mimics these limits. -->
-    <limit lower="-1.494001839708" upper="1.494001839708" effort="20.0" velocity="0.1745329" />
+    <limit lower="-3.0054569719343" upper="3.0054569719343" effort="20.0" velocity="0.1745329" />
+  </joint>
+  <joint name="joint_04_half" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="total_04" />
+    <child link="link_04" />
+    <axis xyz="0 0 1" />
+    <mimic joint="joint_04" multiplier="-0.5" offset="0.0" />
+    <limit lower="-1.50272848596715" upper="1.50272848596715" effort="20.0" velocity="0.1745329" />
   </joint>
   <link name="link_05">
     <inertial>
@@ -173,12 +184,21 @@
       </geometry>
     </collision>
   </link>
+  <link name="total_05" />
   <joint name="joint_05" type="revolute">
     <origin xyz="0.246 0 0" rpy="2.3562 0 0" />
     <parent link="link_04" />
+    <child link="total_05" />
+    <axis xyz="0 -1 0" />
+    <limit lower="-1.0646508437166" upper="1.0646508437166" effort="10.0" velocity="0.1745329" />
+  </joint>
+  <joint name="joint_05_half" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="total_05" />
     <child link="link_05" />
     <axis xyz="0 -1 0" />
-    <limit lower="-0.523598776" upper="0.523598776" effort="10.0" velocity="0.1745329" />
+    <mimic joint="joint_05" multiplier="-0.5" offset="0.0" />
+    <limit lower="-0.5323254218583" upper="0.5323254218583" effort="10.0" velocity="0.1745329" />
   </joint>
   <link name="link_06">
     <inertial>
@@ -202,12 +222,21 @@
       </geometry>
     </collision>
   </link>
+  <link name="total_06" />
   <joint name="joint_06" type="revolute">
     <origin xyz="0 0 0" rpy="1.5708 0 0" />
     <parent link="link_05" />
+    <child link="total_06" />
+    <axis xyz="0 1 0" />
+    <limit lower="-2.1118483949132" upper="2.1118483949132" effort="10.0" velocity="0.1745329" />
+  </joint>
+  <joint name="joint_06_half" type="revolute">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="total_06" />
     <child link="link_06" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.047197551" upper="1.047197551" effort="10.0" velocity="0.1745329" />
+    <mimic joint="joint_06" multiplier="-0.5" offset="0.0" />
+    <limit lower="-1.0559241974566" upper="1.0559241974566" effort="10.0" velocity="0.1745329" />
   </joint>
   <link name="link_07">
     <inertial>
@@ -236,8 +265,8 @@
     <parent link="link_06" />
     <child link="link_07" />
     <axis xyz="0 -1 0" />
-    <mimic joint="joint_06" multiplier="1.0" offset="0.0" />
-    <limit lower="-1.047197551" upper="1.047197551" effort="10.0" velocity="0.1745329" />
+    <mimic joint="joint_06" multiplier="0.5" offset="0.0" />
+    <limit lower="-1.0559241974566" upper="1.0559241974566" effort="10.0" velocity="0.1745329" />
   </joint>
   <link name="link_08">
     <inertial>
@@ -266,8 +295,8 @@
     <parent link="link_07" />
     <child link="link_08" />
     <axis xyz="-1 0 0" />
-    <mimic joint="joint_05" multiplier="-1.0" offset="0.0" />
-    <limit lower="-0.523598776" upper="0.523598776" effort="10.0" velocity="0.1745329" />
+    <mimic joint="joint_05" multiplier="-0.5" offset="0.0" />
+    <limit lower="-0.5323254218583" upper="0.5323254218583" effort="10.0" velocity="0.1745329" />
   </joint>
   <link name="link_09">
     <inertial>
@@ -296,7 +325,7 @@
     <parent link="link_08" />
     <child link="link_09" />
     <axis xyz="0 0 1" />
-    <limit lower="-3.141592654" upper="3.141592654" effort="10.0" velocity="0.1745329" />
+    <limit lower="-3.1590459461098" upper="3.1590459461098" effort="10.0" velocity="0.1745329" />
   </joint>
   <link name="tool0" />
   <joint name="tool0_fixed_joint" type="fixed">
@@ -311,6 +340,9 @@
       <param name="can_interface">$(arg can_interface)</param>
       <param name="bitrate">$(arg bitrate)</param>
       <param name="cable_kinematics_file">$(arg cable_kinematics_file)</param>
+      <xacro:if value="${'$(arg j2_compensation_file)' != ''}">
+        <param name="j2_compensation_file">$(arg j2_compensation_file)</param>
+      </xacro:if>
       <param name="calibration_file">$(arg calibration_file)</param>
       <param name="software_zero_file">$(arg software_zero_file)</param>
       <param name="allow_real_control">$(arg allow_real_control)</param>

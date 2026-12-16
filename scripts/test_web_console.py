@@ -28,7 +28,7 @@ def main():
                  pose=dict(x=100,y=20,z=500,rx=0,ry=0,rz=0),
                  preset_poses={name:dict(available=True,reason='',joint_speed_deg_s=1,
                                         target_joint_angles_deg=target)
-                               for name,target in [('zero',[0]*6),('packing',[0,100.7,-85.6,0,0,0])]})
+                               for name,target in [('zero',[0]*6),('packing',[0,100.7,-171.2,0,0,0])]})
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True, executable_path=args.browser_path)
         page=browser.new_page(viewport={'width':1440,'height':1000})

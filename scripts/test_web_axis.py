@@ -25,7 +25,7 @@ def main():
         page.locator('[data-view-target="commissioning"]').click()
         assert page.locator('#motorTestStep').input_value() == '5'
         assert page.locator('#motorTestStep').get_attribute('max') == '5'
-        assert page.locator('#motorTestSpeed').input_value() == '5'
+        assert page.locator('#motorTestSpeed').input_value() == '10'
         assert page.locator('#motorTestSpeed').get_attribute('max') == '10'
         page.locator("#testMotorId").select_option("3")
         page.locator("#testEnableMotor").click()
@@ -54,7 +54,7 @@ def main():
         snapshot = json.loads(Path(download.value.path()).read_text())
         record = snapshot["axis_tests"][-1]
         assert record["request"]["space"] == "motor" and record["request"]["axis_id"] == 3
-        assert record['request']['delta_deg'] == 5 and record['request']['speed_deg_s'] == 5
+        assert record['request']['delta_deg'] == 5 and record['request']['speed_deg_s'] == 10
         if not args.stall:
             assert 'succeeded' in record['after']['axis_test']['status']
             before_angles = record['before']['raw_protocol_positions_deg']

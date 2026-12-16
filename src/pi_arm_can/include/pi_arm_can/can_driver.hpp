@@ -40,6 +40,9 @@ enum class ManagementOperation
 
 enum class MotionStopStatus {IDLE, PENDING, CONFIRMED, FAILED};
 
+// SETTLING_TIMEOUT 表示全组已应答并持续回报正常状态，静止核验仍未通过。
+enum class HoldStatus {CONFIRMED, SETTLING_TIMEOUT, FAILED};
+
 struct DriverConfig
 {
   std::string interface_name{"can0"};
@@ -104,6 +107,8 @@ public:
   std::string last_error() const;
 
   bool hold_positions(
+    const std::vector<PositionCommand> & commands, std::uint64_t generation, std::string & detail);
+  HoldStatus hold_for_stop(
     const std::vector<PositionCommand> & commands, std::uint64_t generation, std::string & detail);
   bool enqueue_position_batch(const std::vector<PositionCommand> & commands, std::uint64_t generation);
   // 清空待发位置命令，发送 0x81 释放位置闭环，并等待停止应答。

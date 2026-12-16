@@ -20,7 +20,7 @@ def motion():
     feedback = SimpleNamespace(
         connected=True, control_permitted=True, kinematics_valid=True, joint_names=names, fresh=[True] * 6,
         motor_fresh=[True] * 6, motor_moving=[False] * 6,
-        positions=list(map(math.radians, [1, 100.69901042, -85.60071944, 0, 0, 0])),
+        positions=list(map(math.radians, [1, 100.69901042, -172.20071944, 0, 0, 0])),
     )
     state = SimpleNamespace(hardware=feedback, task=SimpleNamespace(status=0))
     bridge = SimpleNamespace(hardware_type="mock", read_only=False, commissioning=False,
@@ -29,14 +29,17 @@ def motion():
 
 
 @pytest.mark.parametrize("command,params,speed", [
-    ("step_move", dict(space="joint", axis=1, delta=-1), 2),
-    ("motor_move", dict(joint_id=2, target_angle=99.69901042), 5),
+    ("step_move", dict(space="joint", axis=1, delta=-1), 10),
+    ("step_move", dict(space="joint", axis=1, delta=-1, max_speed=3, output_speed_limit=4), 3),
+    ("motor_move", dict(joint_id=2, target_angle=99.69901042), 10),
 ])
 def test_joint_command_sends_only_selected_axis(motion, command, params, speed):
     adapter, feedback = motion
     resolved = asyncio.run(adapter.resolve(command, params))
     assert resolved["type"] == "motor_move"
-    assert resolved["params"] == pytest.approx(dict(joint_id=2, target_angle=99.69901042, max_speed=speed))
+    output_speed = params.get("output_speed_limit", 10)
+    assert resolved["params"] == pytest.approx(dict(
+        joint_id=2, target_angle=99.69901042, max_speed=speed, output_speed_limit=output_speed))
     feedback.positions[1] = 0.0  # A later sample cannot change an accepted step.
     task_id = asyncio.run(adapter.move(resolved["type"], resolved["params"], "test-session"))
     channel, goal = adapter.bridge.send_goal.await_args.args
@@ -44,7 +47,8 @@ def test_joint_command_sends_only_selected_axis(motion, command, params, speed):
     assert list(goal.joint_names) == ["joint_02"]
     assert list(goal.positions) == pytest.approx([math.radians(99.69901042)])
     assert goal.max_velocity == pytest.approx(math.radians(speed)) and not goal.output_space
-    assert math.degrees(feedback.positions[2]) == pytest.approx(-85.60071944)
+    assert goal.max_output_velocity == pytest.approx(math.radians(output_speed))
+    assert math.degrees(feedback.positions[2]) == pytest.approx(-172.20071944)
 
 
 @pytest.mark.parametrize("field,value", [("fresh", False), ("motor_moving", True)])
@@ -59,7 +63,7 @@ def test_step_requires_fresh_stationary_feedback(motion, field, value):
 @pytest.mark.parametrize("sign", [-1, 1])
 def test_nominal_endpoints_and_late_program_step(motion, sign):
     adapter, feedback = motion
-    endpoints = [sign * n for n in (180, 100.7, 85.6, 30, 60, 180)]
+    endpoints = [sign * n for n in (181, 101.7, 172.2, 61, 121, 181)]
     params = dict(targets=endpoints.copy(), max_speed=2.0)
     resolved = asyncio.run(adapter.resolve("move", params))
     assert resolved["params"]["targets"] == endpoints
@@ -72,11 +76,11 @@ def test_nominal_endpoints_and_late_program_step(motion, sign):
     rows[1] = dict(type="movej", params=dict(target=[0]*6, acc=20.001, vel=2))
     with pytest.raises(ValueError, match="步骤 2.*MoveJ 加速度"):
         asyncio.run(adapter.freeze(rows))
-    feedback.positions[4] = math.radians(sign * 59.5)
+    feedback.positions[4] = math.radians(sign * 120.5)
     with pytest.raises(ValueError, match="J5"):
         asyncio.run(adapter.resolve("step_move", dict(space="joint", axis=4, delta=sign)))
     inside = asyncio.run(adapter.resolve("step_move", dict(space="joint", axis=4, delta=-sign)))
-    assert inside["params"]["target_angle"] == pytest.approx(sign * 58.5)
+    assert inside["params"]["target_angle"] == pytest.approx(sign * 119.5)
     adapter.bridge.send_goal.assert_not_awaited()
 
 
@@ -100,7 +104,7 @@ def test_saved_targets_follow_current_model_without_changing_source(motion):
     for override in (dict(hardware_type="real"), dict(joint_names=joint["joint_names"][::-1])):
         with pytest.raises(ValueError):
             adapter.point("a", {"points": [dict(joint, **override)]})
-    joint["values"][4] = 61
+    joint["values"][4] = 122
     with pytest.raises(ValueError, match="J5"):
         asyncio.run(adapter.freeze(rows))
     assert frozen[0]["params"]["targets"][4] == 5

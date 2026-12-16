@@ -1504,10 +1504,10 @@ body[data-view="commissioning"] .workspace-grid {
   width: 7px;
   border-radius: 50%;
   margin-right: 5px;
-  background: #9aaabd;
+  background: #a6b0bd;
 }
 .robot-viewer[data-state="live"] .legend-feedback::before {
-  background: #6086b3;
+  background: #397de2;
 }
 .legend-target::before {
   background: #07a797;

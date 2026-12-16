@@ -18,9 +18,20 @@ inline bool reports_motion(const pi_arm_interfaces::msg::HardwareState & hardwar
          std::any_of(hardware.motor_moving.begin(), hardware.motor_moving.end(), moving);
 }
 
+inline bool raw_feedback_healthy(const pi_arm_interfaces::msg::HardwareState & hardware)
+{
+  const auto set = [](bool value) {return value;};
+  return hardware.connected && complete_raw_motor_state(hardware) &&
+         std::all_of(hardware.motor_fresh.begin(), hardware.motor_fresh.end(), set) &&
+         std::all_of(hardware.motor_enabled.begin(), hardware.motor_enabled.end(), set) &&
+         std::none_of(hardware.motor_errors.begin(), hardware.motor_errors.end(), set) &&
+         std::none_of(hardware.motor_error_codes.begin(), hardware.motor_error_codes.end(),
+           [](int32_t value) {return value != 0;});
+}
+
 inline uint8_t aggregate_state(
   const pi_arm_interfaces::msg::HardwareState & hardware,
-  const pi_arm_interfaces::msg::TaskState & task)
+  const pi_arm_interfaces::msg::TaskState & task, bool settled_hold = false)
 {
   const auto joint_count = hardware.joint_names.size();
   const bool raw_complete = joint_count > 0 &&
@@ -78,7 +89,12 @@ inline uint8_t aggregate_state(
     }
     return pi_arm_interfaces::msg::RobotState::DISABLED;
   }
-  if (task.status == pi_arm_interfaces::msg::TaskState::RUNNING || reports_motion(hardware)) {
+  // 成功到位后的持续观测可以解释电机标志。关节运动和硬件故障始终优先。
+  const bool verified = settled_hold && task.status == pi_arm_interfaces::msg::TaskState::SUCCEEDED &&
+    task.arrival_state == "reached" &&
+    std::none_of(hardware.moving.begin(), hardware.moving.end(), [](bool moving) {return moving;});
+  if (task.status == pi_arm_interfaces::msg::TaskState::RUNNING ||
+    (reports_motion(hardware) && !verified)) {
     return pi_arm_interfaces::msg::RobotState::RUNNING;
   }
   return pi_arm_interfaces::msg::RobotState::READY;

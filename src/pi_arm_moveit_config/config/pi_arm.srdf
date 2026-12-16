@@ -12,6 +12,9 @@
   <end_effector name="tool0" parent_link="link_09" group="tool" parent_group="pi_arm"/>
 
   <passive_joint name="joint_03"/>
+  <passive_joint name="joint_04_half"/>
+  <passive_joint name="joint_05_half"/>
+  <passive_joint name="joint_06_half"/>
   <passive_joint name="joint_07"/>
   <passive_joint name="joint_08"/>
 

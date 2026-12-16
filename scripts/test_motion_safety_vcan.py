@@ -47,6 +47,7 @@ class Emulator:
             self.drop_feedback = set()
             self.drop_position_ack = set()
             self.hold_angle_offset = {}
+            self.status_speed = {}
             self.frames = []
             self.last = time.monotonic()
 
@@ -85,6 +86,8 @@ class Emulator:
                     state.angle_raw = round(self.positions[i]*100)
                     state.speed_dps = (int(math.copysign(self.speeds[i], delta))
                                        if self.dynamic and abs(delta) > .005 else 0)
+                for index, speed in self.status_speed.items():
+                    self.motors[index].speed_dps = speed
                 self.frames.append((motor, data))
                 if data[0] == 0xa4:
                     self.targets[motor] = struct.unpack('<i', data[4:])[0]/100
@@ -157,6 +160,36 @@ def settle(process, attempts=40):
     raise AssertionError('test failed to settle')
 
 
+def verify_unsettled_hold(emulator, executable, calibration):
+    print('CASE: CAN3 speed prevents confirmation, acknowledged A4 stays engaged')
+    emulator.reset(dynamic=True)
+    with backend(executable, calibration) as p:
+        command(p, 'write')
+        time.sleep(.15)
+        with emulator.lock:
+            emulator.status_speed[3] = -34
+            emulator.frames.clear()
+        _, line = command(p, 'hold_race', ok=False)
+        assert 'CAN 3: protocol speed -34 deg/s' in line and 'target retained' in line, line
+        assert {motor for motor, _ in emulator.frames_for(0xa4)} == set(range(1, 7))
+        for _ in range(3):
+            values, _ = command(p, 'read')
+            assert values['stop_failed'] == '1' and values['control'] == '0'
+        command(p, 'release_old')
+        command(p, 'arm', ok=False)
+        assert not emulator.frames_for(0x81), 'settling timeout released position control'
+        with emulator.lock:
+            emulator.status_speed.clear()
+        values, _ = command(p, 'read')
+        assert values['stop_failed'] == '1', 'quiet frame cleared the stop failure'
+        command(p, 'stop_hold')
+        values, _ = command(p, 'read')
+        assert values['stop_failed'] == '0' and values['control'] == '1'
+        assert not emulator.frames_for(0x81)
+        command(p, 'disarm')
+        emulator.assert_stopped(range(1, 7))
+
+
 def main():
     link = json.loads(subprocess.check_output(['ip', '-details', '-json', 'link', 'show', 'vcan0']))
     assert link[0].get('linkinfo', {}).get('info_kind') == 'vcan', 'requires virtual CAN'
@@ -176,6 +209,9 @@ def main():
         j4_motor = 5 if swapped else 4
         wrist_gains = {motor: axes[name]['joint_radius_mm'] / axes[name]['motor_radius_mm']
                        for motor, name in ((4, 'joint_05'), (5, 'joint_06'))}
+        branches = [axes['joint_09'][key] for key in ('branch_a', 'branch_b')]
+        j6_coupling = sum(b['coupling_sign'] * b['joint2_guide_radius_mm'] / b['motor_radius_mm']
+                          for b in branches) / len(branches)
         mapping, fingerprint = calibration_mapping(cable_file)
         data['calibration']['configuration_fingerprint'] = fingerprint
         calibration.write_text(yaml.safe_dump(data))
@@ -187,6 +223,7 @@ def main():
                         *['-l'+p for p in packages], '-pthread', '-o', str(executable)], check=True)
         emulator = Emulator()
         try:
+            verify_unsettled_hold(emulator, executable, calibration)
             print('CASE: normal wire speed ceiling, low-speed fallback and tolerant start projection')
             for cap in (5.0, 10.0, .2, 1.5):
                 emulator.reset()
@@ -208,23 +245,23 @@ def main():
             print('CASE: feedback allowance preserves measured angles, command bounds stay strict')
             def protocol_from_joint_degrees(q2, q3):
                 coupling = 28.5 / 16.25
-                original = [0, -q2*j2_gain*36, -(51.75/16.25*q3-coupling*q2)*36,
+                original = [0, -q2*j2_gain*36, -(51.75/32.5*q3-coupling*q2)*36,
                         -coupling*q2*6, -coupling*q2*6,
-                        .5*(20.25/12.25+28.5/17.25)*q2*6]
+                        j6_coupling*q2*6]
                 return [value*sign for value, sign in zip(original, signs)]
 
-            emulator.reset(protocol_from_joint_degrees(101.7, 0))
+            emulator.reset(protocol_from_joint_degrees(102.7, 0))
             with backend(executable, calibration) as p:
                 command(p, 'recover 5')
                 time.sleep(.1)
                 sent = dict(emulator.frames_for(0xa4))
                 assert len(sent) == 6
-                # Interpolated q2=101.6 is accepted as recovery, but the actual
-                # A4 target is the standard 100.7-degree command boundary.
-                assert abs(struct.unpack('<i', sent[2][4:])[0]/100/36/j2_gain + 100.7) < .0003
+                # Interpolated q2=102.6 is accepted as recovery, but the actual
+                # A4 target is the standard 101.7-degree command boundary.
+                assert abs(struct.unpack('<i', sent[2][4:])[0]/100/36/j2_gain + 101.7) < .0003
                 command(p, 'disarm')
 
-            for axis, bound in ((2, 100.7), (3, 85.6)):
+            for axis, bound in ((2, 101.7), (3, 172.2)):
                 for sign in (-1, 1):
                     for extra, expected_valid in ((1.0, '1'), (2.99, '1'), (3.01, '0')):
                         angle = sign*(bound+extra)
@@ -259,14 +296,14 @@ def main():
                         assert recovered['rejected'] == '0' and recovered['control'] == '1'
                         command(p, 'arm')
 
-            emulator.reset(protocol_from_joint_degrees(0, -85.599))
+            emulator.reset(protocol_from_joint_degrees(0, -172.199))
             with backend(executable, calibration) as p:
                 command(p, 'idle')
                 command(p, 'arm')
-                command(p, 'write_target 3 -85.600129461')
+                command(p, 'write_target 3 -172.200129461')
                 time.sleep(.1)
                 sent = dict(emulator.frames_for(0xa4))
-                expected = protocol_from_joint_degrees(0, -85.6)
+                expected = protocol_from_joint_degrees(0, -172.2)
                 assert len(sent) == 6
                 for motor, data in sent.items():
                     assert abs(struct.unpack('<i', data[4:])[0] / 100 - expected[motor - 1]) <= .011
@@ -277,7 +314,7 @@ def main():
                 with backend(executable, calibration) as p:
                     command(p, 'idle')
                     command(p, 'arm')
-                    target = [sign * v for v in (180, 100.7, -85.6, 30, -60, 180)]
+                    target = [sign * v for v in (181, 101.7, -172.2, 61, -121, 181)]
                     command(p, 'write_pose ' + ' '.join(map(str, target)))
                     deadline = time.monotonic() + 1
                     while len(emulator.frames_for(0xa4)) < 6 and time.monotonic() < deadline:
@@ -302,7 +339,7 @@ def main():
                 values, _ = command(p, 'read')
                 assert values['kin'] == values['control'] == '0'
                 assert values['error'] == 'JOINT_POSITION_LIMIT'
-                assert float(values['q5_deg']) > 30
+                assert float(values['q5_deg']) > 61
                 assert not emulator.frames_for(0xa4)
 
             print('CASE: low-level release STOP, wrong lease and concurrent writer')
@@ -381,7 +418,7 @@ def main():
                 emulator.assert_stopped([4])
 
             print('CASE: near-limit coupled test rejected before any A4')
-            near = -signs[j4_motor-1]*6*180/math.pi*(wrist_gains[j4_motor])*math.sin(math.radians(29.99))
+            near = -signs[j4_motor-1]*6*180/math.pi*(wrist_gains[j4_motor])*math.sin(math.radians(30.495))
             angles = [0]*6
             angles[j4_motor-1] = near
             emulator.reset(angles)
@@ -622,7 +659,7 @@ def main():
                     sent = dict(emulator.frames_for(0xa4))
                     motor = j4_motor if axis == 4 else axis
                     protocol = struct.unpack('<i', sent[motor][4:])[0]/100
-                    base = 51.75/16.25 if axis == 3 else wrist_gains[j4_motor]*math.sin(math.radians(1))*180/math.pi
+                    base = 51.75/32.5 if axis == 3 else wrist_gains[j4_motor]*math.sin(math.radians(.5))*180/math.pi
                     expected = -signs[motor-1]*base*(36 if axis == 3 else 6)
                     assert abs(protocol-expected) <= .011, (axis, protocol, expected)
                     emulator.inject(motor, protocol)
@@ -642,13 +679,13 @@ def main():
                 values, _ = command(p, 'read')
                 assert values['kin'] == values['control'] == '1'
                 assert abs(float(values['q2_deg'])-100.7) < .002
-                assert abs(float(values['q3_deg'])+85.6) < .002
+                assert abs(float(values['q3_deg'])+171.2) < .002
                 command(p, 'write')  # q1=.01 rad, all other joints zero, virtual CAN only
                 time.sleep(.1)
                 sent = dict(emulator.frames_for(0xa4))
                 old_pack_output = [0, 100.7*j2_gain, (51.75*-85.6-28.5*100.7)/16.25,
                                    28.5/16.25*100.7, 28.5/16.25*100.7,
-                                   .5*(20.25/12.25+28.5/17.25)*100.7]
+                                   j6_coupling*100.7]
                 for axis in (2, 3, 4, 6):
                     actual = struct.unpack('<i', sent[axis][4:])[0]/100
                     entry = mapping[axis-1]
@@ -727,7 +764,7 @@ def main():
                     settle(p)
                     frames=emulator.frames_for(0xa4)
                     assert {i for i,_ in frames} == {motor}
-                    cap=math.floor(.2*6*(wrist_gains[motor])*math.cos(math.radians(.1))+1e-9)
+                    cap=math.floor(.2*6*.5*wrist_gains[motor]*math.cos(math.radians(.05))+1e-9)
                     assert all(1 <= struct.unpack('<H',data[2:4])[0] <= cap for _,data in frames)
             print('PASS: production-backend virtual CAN safety and stop/hold scenarios')
         finally:

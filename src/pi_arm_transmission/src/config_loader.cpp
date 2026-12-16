@@ -151,7 +151,8 @@ OutputPositionLimits parse_output_limit(const YAML::Node & node, const std::stri
 
 using Limits = std::array<OutputPositionLimits, 6>;
 
-Vector6 reference_output(const YAML::Node & degrees, const CableKinematics & model)
+Vector6 reference_output(
+  const YAML::Node & degrees, const CableKinematics & model, int model_version)
 {
   Vector6 joints{}, output{};
   if (!degrees.IsSequence() || degrees.size() != joints.size()) {
@@ -160,6 +161,7 @@ Vector6 reference_output(const YAML::Node & degrees, const CableKinematics & mod
   for (std::size_t i = 0; i < joints.size(); ++i) {
     joints[i] = degrees[i].as<double>() * (std::acos(-1.0) / 180.0);
   }
+  if (model_version == 3) {legacy_to_total_angles(joints);}
   if (!model.joint_to_output_position(joints, output)) {
     throw std::invalid_argument("invalid output at relative_to_joints_deg");
   }
@@ -215,8 +217,8 @@ Limits derive_output_limits(const CableKinematics & model, const Limits & joints
   // On the supported principal branch the two chord equations are monotonic.
   // Each output therefore reaches both extremes at corners of the joint box.
   for (const auto i : {3U, 4U}) {
-    if (joints[i].lower_position_rad < -std::acos(-1.0) / 2 ||
-      joints[i].upper_position_rad > std::acos(-1.0) / 2)
+    if (joints[i].lower_position_rad < -std::acos(-1.0) ||
+      joints[i].upper_position_rad > std::acos(-1.0))
     {throw std::invalid_argument("chord joint limits exceed the inverse sine branch");}
   }
   Limits bounds;
@@ -277,8 +279,8 @@ LoadedCableKinematics load_cable_kinematics_with_limits(const std::string & path
       "output_directions", "swap_wrist_channels"},
     "cable_kinematics");
   const int model_version = require_value<int>(root, "model_version");
-  if (model_version != 3) {
-    throw std::invalid_argument("cable kinematics model_version must be 3");
+  if (model_version != 3 && model_version != 4) {
+    throw std::invalid_argument("cable kinematics model_version must be 3 or 4");
   }
   if (optional_value<std::string>(root, "angle_unit", "rad") != "rad") {
     throw std::invalid_argument("cable kinematics angle_unit must be 'rad'");
@@ -369,7 +371,7 @@ LoadedCableKinematics load_cable_kinematics_with_limits(const std::string & path
       parameters.output_limits = *theoretical;
     }
     if (reference_joints) {
-      reference = reference_output(reference_joints, geometry);
+      reference = reference_output(reference_joints, geometry, model_version);
     }
   }
   for (std::size_t i = 0; i < parameters.output_limits.size(); ++i) {

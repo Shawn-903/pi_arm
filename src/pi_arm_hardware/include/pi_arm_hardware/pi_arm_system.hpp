@@ -10,6 +10,7 @@
 #include <pi_arm_interfaces/srv/set_teaching.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 
 #include <memory>
 #include <mutex>
@@ -83,6 +84,7 @@ private:
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread executor_thread_;
   rclcpp::Publisher<pi_arm_interfaces::msg::HardwareState>::SharedPtr state_publisher_;
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr prediction_publisher_;
   rclcpp::CallbackGroup::SharedPtr state_group_;
   rclcpp::TimerBase::SharedPtr state_timer_;
   std::vector<rclcpp::Service<ManageMotor>::SharedPtr> management_services_;

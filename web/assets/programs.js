@@ -12,7 +12,7 @@
     retrySnapshotAt = 0,
     renderedRun = '';
   let program = {
-      schema_version: 1,
+      schema_version: 2,
       name: '新程序',
       steps: []
     },
@@ -126,20 +126,20 @@
     type,
     params: type === 'move' ? {
       targets: [0, 0, 0, 0, 0, 0],
-      max_speed: 2,
-      output_speed_limit: 2
+      max_speed: 10,
+      output_speed_limit: 10
     } : type === 'movej' ? {
       target: [0, 0, 0, 0, 0, 0],
-      vel: 2,
+      vel: 10,
       acc: 5,
-      output_speed_limit: 2
+      output_speed_limit: 10
     } : {
       target: [0, 0, 300, 0, 0, 0],
       linear_vel: 10,
       linear_acc: 20,
       angular_vel: 2,
       angular_acc: 5,
-      output_speed_limit: 2
+      output_speed_limit: 10
     }
   };
 
@@ -435,7 +435,7 @@
   };
   $('programNew').onclick = () => {
     program = {
-      schema_version: 1,
+      schema_version: 2,
       name: '新程序',
       steps: []
     };
@@ -483,9 +483,9 @@
   $('programImport').onchange = event => action(async () => {
     const file = event.target.files[0];
     if (!file) return;
-    const doc = JSON.parse(await file.text());
-    await rpc('program_validate', {
-      program: doc
+    const imported = JSON.parse(await file.text());
+    const {program: doc} = await rpc('program_validate', {
+      program: {schema_version: 1, ...imported}
     });
     delete doc.id;
     delete doc.revision;

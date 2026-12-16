@@ -8,6 +8,8 @@ import signal
 import rclpy
 from rclpy.signals import SignalHandlerOptions
 
+from pi_arm_websocket.motion_limits import DEFAULT_ANGULAR_SPEED_DEG_S
+
 from .plan import load_poses
 from .task import CalibrationMotionError, CalibrationMotionTask
 
@@ -16,8 +18,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", required=True, help="JSON pose list using joint_positions_deg")
     parser.add_argument("--output", required=True, help="new JSONL result file")
-    parser.add_argument("--speed-deg-s", type=float, default=5.0)
-    parser.add_argument("--output-speed-deg-s", type=float, default=5.0)
+    parser.add_argument("--speed-deg-s", type=float, default=DEFAULT_ANGULAR_SPEED_DEG_S)
+    parser.add_argument("--output-speed-deg-s", type=float, default=DEFAULT_ANGULAR_SPEED_DEG_S)
     parser.add_argument("--motion-timeout-sec", type=float, default=180.0)
     args = parser.parse_args()
     task = None

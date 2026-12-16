@@ -3,7 +3,10 @@
 from copy import deepcopy
 import sys
 
-from pi_arm_websocket.motion_limits import MOVEL_LIMITS, check_movel_parameter, check_trajectory_duration
+from pi_arm_websocket.joint_angles import program_archive
+from pi_arm_websocket.motion_limits import (
+    DEFAULT_ANGULAR_SPEED_DEG_S, MOVEL_LIMITS, check_movel_parameter, check_trajectory_duration,
+)
 
 MOTIONS = {
     "move",
@@ -81,7 +84,7 @@ def validate_motion(command, params):
         if type(params.get("joint_id")) is not int or not 1 <= params["joint_id"] <= 6:
             raise ValueError("joint_id 应为 1–6")
         number(params.get("target_angle"), "目标角")
-        if number(params.get("max_speed", 5.0), "速度", positive=True) > 10:
+        if number(params.get("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S), "速度", positive=True) > 10:
             raise ValueError("关节和角速度上限为 10 度/秒")
     elif command == "move_preset":
         if params.get("preset") not in ("packing", "zero"):
@@ -96,8 +99,7 @@ def validate_motion(command, params):
 
 
 def validate_program(document):
-    if not isinstance(document, dict) or document.get("schema_version", 1) != 1:
-        raise ValueError("程序格式版本无效")
+    document = program_archive(document)
     name = document.get("name")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
         raise ValueError("程序名称应为 1–80 个字符")

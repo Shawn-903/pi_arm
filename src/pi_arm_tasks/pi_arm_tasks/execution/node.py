@@ -15,6 +15,7 @@ from pi_arm_interfaces.msg import ExecutionState
 from pi_arm_interfaces.srv import ControlSession, ExecutionCommand, StopMotion
 from pi_arm_websocket.commands import CommandGateway
 from pi_arm_websocket.frames import multiply, quaternion, pose_record
+from pi_arm_websocket.motion_limits import DEFAULT_ANGULAR_SPEED_DEG_S
 from pi_arm_websocket.points import check_point_units
 from pi_arm_websocket.protocol import Request
 from pi_arm_websocket.ros_bridge import RosBridge
@@ -199,6 +200,7 @@ class Adapter:
                 row.update(params=params, point_snapshot=deepcopy(point))
             if row["type"] != "wait":
                 try:
+                    row["params"].setdefault("output_speed_limit", DEFAULT_ANGULAR_SPEED_DEG_S)
                     validate_motion(row["type"], row["params"])
                     self.check_joint_targets(row["type"], row["params"])
                 except ValueError as error:
@@ -231,9 +233,9 @@ class Adapter:
             raise ValueError("点位类型与运动方式不匹配")
         params["targets" if command == "move" else "target"] = list(point["values"])
         defaults = (
-            dict(max_speed=2.0)
+            dict(max_speed=DEFAULT_ANGULAR_SPEED_DEG_S)
             if command == "move"
-            else dict(vel=2.0, acc=5.0)
+            else dict(vel=DEFAULT_ANGULAR_SPEED_DEG_S, acc=5.0)
             if command == "movej"
             else dict(linear_vel=10.0, linear_acc=20.0, angular_vel=2.0, angular_acc=5.0)
         )
@@ -247,6 +249,7 @@ class Adapter:
         params.pop("session_id", None)
         if command == "wait":
             return dict(type="wait", seconds=params["seconds"])
+        params.setdefault("output_speed_limit", DEFAULT_ANGULAR_SPEED_DEG_S)
         if command == "move_preset":
             state = self.bridge.state_snapshot()
             preset = self.bridge.presets.status(self.bridge, state)[params.pop("preset")]
@@ -254,13 +257,13 @@ class Adapter:
                 raise ValueError(preset["reason"])
             command = "move"
             params["targets"] = list(preset["target_joint_angles_deg"])
-            params.setdefault("max_speed", 5.0)
+            params.setdefault("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S)
         if command == "motor_move":
             state = self.bridge.state_snapshot()
             frames = self.bridge.frame_model.feedback(state.hardware if state else None)
             if not frames["valid"]:
                 raise ExecutionError(2001, "反馈无效，无法生成关节目标")
-            params.setdefault("max_speed", 5.0)
+            params.setdefault("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S)
         if command == "move_to_point":
             catalog = await asyncio.to_thread(self.bridge.points.list)
             point = self.point(params.pop("point"), catalog)
@@ -276,7 +279,7 @@ class Adapter:
             if space == "joint":
                 command = "motor_move"
                 params.update(joint_id=axis + 1, target_angle=math.degrees(hardware.positions[axis]) + delta)
-                params.setdefault("max_speed", 2.0)
+                params.setdefault("max_speed", DEFAULT_ANGULAR_SPEED_DEG_S)
             else:
                 tool = frames["tool"]
                 position, rotation = list(tool["position_mm"]), list(tool["quaternion_xyzw"])

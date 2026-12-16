@@ -72,13 +72,14 @@ static void validate_output_segment(
   }
 }
 
-void retime_trajectory(
+double retime_trajectory(
   trajectory_msgs::msg::JointTrajectory & trajectory,
   std::vector<double> previous,
   const std::map<std::string, JointLimits> & joint_limits,
   const pi_arm_transmission::CableKinematics & cable,
   const pi_arm_transmission::Vector6 & protocol_ratios,
-  double output_speed)
+  double output_speed, const pi_arm_transmission::J2Prediction * j2,
+  pi_arm_transmission::CableMotion::History history)
 {
   validate_direct_positions(joint_limits, trajectory.joint_names, previous, "trajectory start", true);
   pi_arm_transmission::Vector6 lower{}, upper{};
@@ -91,6 +92,7 @@ void retime_trajectory(
   pi_arm_transmission::Matrix6 gain{};
   cable.jacobian({}, gain);
   double old_time = 0.0, new_time = 0.0;
+  double phi2 = 0.0;
   for (auto & point : trajectory.points) {
     validate_direct_positions(joint_limits, trajectory.joint_names, point.positions, "trajectory target");
     pi_arm_transmission::Vector6 target{};
@@ -99,6 +101,15 @@ void retime_trajectory(
       point.positions[i] = target[i];
     }
     validate_output_segment(previous, target, lower, upper, cable);
+    const pi_arm_transmission::CableMotion motion(cable, j2, history);
+    phi2 = motion.motor2(target[1]);
+    const auto & can2 = cable.parameters().output_limits[1];
+    if (phi2 < can2.lower_position_rad - cable.parameters().output_limit_tolerance_rad ||
+      phi2 > can2.upper_position_rad + cable.parameters().output_limit_tolerance_rad)
+    {
+      throw std::runtime_error("compensated CAN2 target exceeds output limits");
+    }
+    history = motion.observed(phi2);
     const double time = rclcpp::Duration(point.time_from_start).seconds();
     double duration = std::max(0.001, time - old_time);
     for (size_t i = 0; i < 6; ++i) {
@@ -106,6 +117,7 @@ void retime_trajectory(
       for (size_t j = 0; j < 6; ++j) {
         distance_bound += std::abs(gain[i][j]) * std::abs(point.positions[j] - previous[j]);
       }
+      if (i == 1) {distance_bound *= motion.inverse_gain_bound(previous[1], target[1]);}
       const double encoded_speed = std::min(65535.0, std::floor(
           output_speed * 180.0 / M_PI * protocol_ratios[i] + 1e-10));
       if (encoded_speed < 1.0) {throw std::runtime_error("output speed below protocol resolution");}
@@ -115,7 +127,7 @@ void retime_trajectory(
         joint_limits.at(trajectory.joint_names[i]).velocity);
     }
     // 只提供位置点，让 JTC 做线性插值，避免样条过冲越过标准限位。
-    // |J(0)| 给出每个线性段的输出轴速度上界，也覆盖采用正弦模型的腕部通道。
+    // 腕部用 |J(0)| 包络，CAN2 还要乘本段补偿曲线的最大逆斜率。
     point.velocities.clear();
     point.accelerations.clear();
     point.effort.clear();
@@ -124,6 +136,7 @@ void retime_trajectory(
     old_time = time;
     previous = point.positions;
   }
+  return phi2;
 }
 
 }  // namespace pi_arm_manager

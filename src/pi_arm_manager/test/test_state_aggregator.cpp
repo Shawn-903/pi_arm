@@ -68,6 +68,26 @@ TEST(StateAggregator, PendingStopDoesNotTurnFinishingTaskIntoHardwareFailure)
   EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task), RobotState::FAULT);
 }
 
+TEST(StateAggregator, VerifiedReversalsApplyOnlyToSuccessfulHolds)
+{
+  auto hardware = healthy_hardware();
+  TaskState task;
+  hardware.motor_moving[1] = true;
+  task.status = TaskState::RUNNING;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::RUNNING);
+  task.status = TaskState::SUCCEEDED;
+  task.arrival_state = "reached";
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task), RobotState::RUNNING);
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::READY);
+  hardware.moving[1] = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::RUNNING);
+  hardware.moving[1] = false;
+  hardware.motor_errors[1] = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::FAULT);
+  hardware.motor_fresh[1] = false;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::DISCONNECTED);
+}
+
 TEST(StateAggregator, AppliesStrictPriority)
 {
   auto hardware = healthy_hardware();

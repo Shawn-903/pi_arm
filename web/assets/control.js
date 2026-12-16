@@ -885,7 +885,7 @@ function buildSingleMotorControls() {
             <div class="control-row">
               <span class="input-pair">
                 <label for="speed${motorId}">速度(°/s)</label>
-                <input id="speed${motorId}" type="number" min="0.01" max="10" step="any" value="5">
+                <input id="speed${motorId}" type="number" min="0.01" max="10" step="any" value="10">
               </span>
               <button class="btn-green" data-cmd="enable_motor" data-motor-id="${motorId}">CAN${motorId} 使能</button>
               <button class="btn-red" data-cmd="disable_motor" data-motor-id="${motorId}">CAN${motorId} 关闭</button>

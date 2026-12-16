@@ -176,7 +176,9 @@ TEST(MockBackend, ReactivationKeepsTeachingMotionInhibited)
 
 TEST(MockBackend, RejectsWholeCommandWhenMappedOutputExceedsLimit)
 {
-  pi_arm_hardware::MockBackend backend(make_config());
+  auto config = make_config();
+  config.joint_upper_limits_rad[2] = 6.1;
+  pi_arm_hardware::MockBackend backend(config);
   backend.configure();
   backend.activate();
   pi_arm_hardware::HardwareSample sample;
@@ -189,7 +191,7 @@ TEST(MockBackend, RejectsWholeCommandWhenMappedOutputExceedsLimit)
   // This is inside the deliberately broad test joint limit, but axis 3 maps
   // beyond motor_03's configured reducer-output limit.
   ASSERT_TRUE(backend.set_motion_armed(true, 41).success);
-  const std::vector<double> positions{0.0, 0.0, 3.0, 0.0, 0.0, 0.0};
+  const std::vector<double> positions{0.0, 0.0, 6.0, 0.0, 0.0, 0.0};
   const std::vector<double> velocities(6U, 0.0);
   EXPECT_TRUE(backend.write(positions, velocities));
   ASSERT_TRUE(backend.read(sample));
@@ -436,6 +438,17 @@ TEST_F(SoftwareZero, SingleFileLoadsAloneAndLegacyIsUpgradedOnlyOnCapture)
 
   auto document = YAML::LoadFile(path.string());
   auto zero = document["software_zero"];
+  ASSERT_EQ(zero["schema_version"].as<int>(), 5);
+  for (size_t i = 2; i <= 4; ++i) {
+    zero["reference_joint_positions_rad"][i] = 0.5 * reference[i];
+  }
+  zero["schema_version"] = 4;
+  {std::ofstream out(path); out << document;}
+  const auto previous = pi_arm_hardware::load_pack_reference_calibration(
+    path.string(), config.cable_kinematics_file, config.actuators, kinematics);
+  ASSERT_TRUE(previous.valid) << previous.message;
+  EXPECT_EQ(previous.software_output_offsets_rad, saved.software_output_offsets_rad);
+
   zero["schema_version"] = 2;
   zero["configuration_fingerprint"] = base.data.configuration_fingerprint;
   zero["reference_id"] = "legacy-zero";

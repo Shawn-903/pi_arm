@@ -1,4 +1,4 @@
-"""URDF forward kinematics for feedback/teaching, including the three mimic joints.
+"""URDF forward kinematics for feedback/teaching, including the coupled stages.
 
 No TF cache: every frame in a result is derived from the same joint snapshot.
 RPY is fixed-axis XYZ: R = Rz(yaw) Ry(pitch) Rx(roll).
@@ -84,7 +84,7 @@ class FrameModel:
             rounded = round(value, 6)
             return rounded if abs(rounded - value) <= JOINT_ROUNDOFF_DEG else value
 
-        return dict(model_id=self.model_id, base_frame='base_link', tool_frame='tool0',
+        return dict(model_id=self.model_id, joint_angle_convention='total', base_frame='base_link', tool_frame='tool0',
                     hold_tolerance_deg=HOLD_TOLERANCE_DEG,
                     joint_roundoff_deg=JOINT_ROUNDOFF_DEG,
                     max_movej_acceleration_deg_s2=self.max_movej_acceleration_deg_s2,
@@ -147,7 +147,8 @@ class FrameModel:
                 raise ValueError('URDF is not connected to base_link')
         rows = []
         for name in self.names:
-            child = self.joints[name]['child']
+            # 诊断页展示实体连杆的位姿，跳过总角的中间坐标系。
+            child = self.joints.get(name + '_half', self.joints[name])['child']
             rows.append(dict(joint_name=name, **pose_record(child, *transforms[child])))
         return dict(valid=True, base_frame='base_link', tool_frame='tool0', model_id=self.model_id,
                     joints=rows, tool=pose_record('tool0', *transforms['tool0']))

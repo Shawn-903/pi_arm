@@ -6,6 +6,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import AndSubstitution, EqualsSubstitution, IfElseSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -47,6 +48,14 @@ def generate_launch_description():
                 bitrate,
                 " cable_kinematics_file:=",
                 cable_kinematics_file,
+                IfElseSubstitution(
+                    AndSubstitution(EqualsSubstitution(hardware_type, "real"),
+                                    LaunchConfiguration("use_j2_compensation")),
+                    if_value=[" j2_compensation_file:=", PathJoinSubstitution([
+                        FindPackageShare("pi_arm_hardware"), "config", "j2_prediction.yaml"
+                    ])],
+                    else_value="",
+                ),
                 " ",
                 LaunchConfiguration("reference_xacro_args"),
                 " allow_real_control:=",
@@ -135,6 +144,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("use_rviz", default_value="true"),
             DeclareLaunchArgument("use_manager", default_value="true"),
+            DeclareLaunchArgument("use_j2_prediction", default_value=EqualsSubstitution(can_interface, "can0")),
+            DeclareLaunchArgument("use_j2_compensation", default_value=LaunchConfiguration("use_j2_prediction")),
             DeclareLaunchArgument("use_websocket", default_value="true"),
             DeclareLaunchArgument("websocket_port", default_value="8765"),
             DeclareLaunchArgument("points_file", default_value=""),
