@@ -86,6 +86,7 @@
     joint_relative: '关节相对运动',
     joint_absolute: '单关节绝对运动',
     joint_sweep: '等间距往返',
+    log: '脚本输出',
     wait: '等待',
     repeat: '有限循环'
   };
@@ -241,7 +242,8 @@
     render();
   };
   document.addEventListener('keydown', event => {
-    if (document.body.dataset.view !== 'programs' || event.target.matches('input,select,textarea')) return;
+    if (document.body.dataset.view !== 'programs' || panel.querySelector('.program-editor').hidden ||
+      event.target.matches('input,select,textarea')) return;
     if ((event.ctrlKey || event.metaKey) && ['z','d'].includes(event.key.toLowerCase())) {
       event.preventDefault();
       $(event.key.toLowerCase()==='z' ? 'undoEdit' : 'copySteps').click();
@@ -616,7 +618,7 @@
   }
   async function refreshList() {
     const data = await rpc('program_list');
-    programs = data.programs;
+    programs = data.programs.filter(p => p.kind !== 'python');
     $('programSelect').replaceChildren(new Option('请选择', ''));
     programs.forEach(p => $('programSelect').add(new Option(p.name, p.id)));
   }
@@ -655,7 +657,7 @@
       program: document,
       request_id: window.PiArmControl.requestId()
     });
-    message('程序已启动 · ' + result.run_id);
+    if (document.kind !== 'python') message('程序已启动 · ' + result.run_id);
     return result;
   }
   $('programName').addEventListener('input', () => {
@@ -685,6 +687,7 @@
     if (!id || !await discard()) return;
     const before = JSON.stringify(program);
     const doc = await rpc('program_get',{id});
+    if (doc.kind === 'python') throw Error('请在 Python 脚本中打开');
     if (before === JSON.stringify(program)) resetEditor(doc);
     else message('编辑区已变化，请重新打开。',true);
   });
@@ -737,6 +740,7 @@
     if (!await discard()) return;
     const before = JSON.stringify(program);
     const imported = JSON.parse(await file.text());
+    if (imported?.kind === 'python') throw Error('请在 Python 脚本中导入 .py 文件');
     const {program: doc} = await rpc('program_validate', {
       program: {schema_version: 1, ...imported}
     });
@@ -889,7 +893,7 @@
           run_id: run.run_id
         }).then(data => {
           runSnapshot = data.run;
-          timePlan = buildTimePlan(runSnapshot.steps, data.steps);
+          timePlan = runSnapshot.program_kind === 'python' ? null : buildTimePlan(runSnapshot.steps, data.steps);
           renderExecution(gate.fresh ? state?.execution : null, Boolean(gate.fresh && state?.execution?.run_id && !terminal.has(state
             .execution.status)));
         })
@@ -901,9 +905,9 @@
     }
     const frozen = runSnapshot?.run_id === run?.run_id ? runSnapshot : null;
     const current = (run?.step_index || 1) - 1;
-    $('programRunning').hidden = !frozen || !active;
+    $('programRunning').hidden = !frozen || !active || frozen.program_kind === 'python';
     const key = frozen ? `${frozen.run_id}:${current}:${active}` : '';
-    if (frozen && key !== renderedRun) {
+    if (frozen && frozen.program_kind !== 'python' && key !== renderedRun) {
       const title = document.createElement('h3');
       title.textContent = '本次运行：' + frozen.name;
       const note = document.createElement('p');
@@ -920,7 +924,7 @@
       });
     }
     renderedRun = key;
-    const sameDocument = active && frozen && JSON.stringify(frozen.snapshot?.steps) === JSON.stringify(program.steps);
+    const sameDocument = active && frozen && frozen.program_kind !== 'python' && JSON.stringify(frozen.snapshot?.steps) === JSON.stringify(program.steps);
     const path = sameDocument ? sourcePath(program.steps,current) : null;
     $('programSteps').querySelectorAll('.program-row').forEach(el => el.classList.toggle('current-step',
       active && el.dataset.path === path));
@@ -950,8 +954,10 @@
       execution.hidden = !run?.stop_unconfirmed &&
         (run?.mode === 'manual' || !(uncertain || problem || run?.run_id));
       execution.dataset.status = uncertain ? 'unknown' : (run?.status || '');
+      const frozen = run?.run_id && runSnapshot?.run_id === run.run_id ? runSnapshot : null;
+      const python = frozen?.program_kind === 'python';
       $('executionName').textContent = run?.run_id ?
-        `${run.name} · ${({sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'})[run.mode] || '执行任务'}` :
+        `${run.name} · ${python ? 'Python 脚本' : ({sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'})[run.mode] || '执行任务'}` :
         gate.launching ? '正在提交任务' : live ? '无程序或脚本运行' : '运行状态未知';
       const detail = [];
       if (run?.run_id) {
@@ -962,8 +968,7 @@
       }
       if (uncertain && run.mode === 'program') detail.push('树莓派可能仍在运行，请重连核对');
       if (run?.stop_unconfirmed) detail.push('停止待确认');
-      const frozen = run?.run_id && runSnapshot?.run_id === run.run_id ? runSnapshot : null;
-      const row = frozen?.steps?.[run.step_index-1];
+      const row = python ? null : frozen?.steps?.[run.step_index-1];
       if (active && row) {
         if (row.cycle) detail.push(`第 ${row.cycle} 轮`);
         const point = row.point_name || points.find(p=>p.id && p.id===row.point_id)?.name;
@@ -987,6 +992,7 @@
       execution.lastElementChild.hidden = !active || run?.mode === 'manual';
       $('programStart').disabled = !gate.permitted || gate.launching;
       $('programStart').textContent = gate.launching ? '正在受理…' : '▶ 启动程序';
+      window.PiArmPython?.refresh(next, gate, python && live ? frozen : null);
       window.PiArmPendant?.refresh(next, gate);
       renderExecution(live ? run : null, active);
     }

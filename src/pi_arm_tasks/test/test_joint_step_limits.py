@@ -31,6 +31,24 @@ def motion():
     return Adapter(bridge), feedback
 
 
+def test_python_feedback_uses_joint_order_and_motor_ids(motion):
+    adapter, hw = motion
+    hw.motor_ids = [1, 2, 3, 5, 4, 6]
+    hw.motor_iq_raw = [0, 0, 0, 80, -30, 0]
+    hw.motor_amps_per_count = .002
+    hw.motor_nm_per_amp = [1, 1, 1, .95, .96, 1]
+    hw.motor_errors = [False] * 6
+    data = adapter.python_feedback()
+    assert data["angle", 3] == pytest.approx(-172.20071944)
+    assert data["current", 4] == pytest.approx(-.06)
+    assert data["torque", 5] == pytest.approx(.152)
+    hw.motor_fresh[3] = False
+    data = adapter.python_feedback()
+    assert ("current", 5) not in data and ("angle", 3) not in data
+    hw.connected = False
+    assert not adapter.python_feedback()
+
+
 @pytest.mark.parametrize("command,params,speed", [
     ("step_move", dict(space="joint", axis=1, delta=-1), 20),
     ("step_move", dict(space="joint", axis=1, delta=-1, max_speed=3, output_speed_limit=4), 3),

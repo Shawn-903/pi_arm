@@ -72,6 +72,60 @@ def check_joint_steps(page, prefix):
     page.wait_for_function('!document.querySelector("#programOutline button")')
 
 
+def check_python_script(page, prefix):
+    """仅在独立 mock 校验网页脚本的完整执行链。"""
+    if page.evaluate("lastState.hardware_type") != "mock":
+        raise RuntimeError("需要独立 mock")
+    page.click("#pythonMode")
+    page.wait_for_function("!pyValidate.disabled")
+    name = prefix + "-python"
+    page.fill("#pyName", name)
+    code = """def scan(axis):
+    arm.wait(2)
+    arm.sweep(joint=axis, step=0.1, count=2, speed=2)
+    print("返回", round(arm.angle(axis), 3))
+
+for i in range(1):
+    scan(1)
+"""
+    page.fill("#pySource", "x = 2\nimport os")
+    page.press("#pySource", "Control+Enter")
+    page.wait_for_function("pyStatus.textContent.includes('第 2 行')")
+    assert page.evaluate("pySource.selectionStart") == 6
+    page.fill("#pySource", code)
+    before = page.evaluate("lastState.task.task_id")
+    page.click("#pySimulate")
+    page.wait_for_function("pyPlay.textContent==='暂停' && pyRows.children.length===6")
+    page.click("#pyPlay")
+    assert page.evaluate("lastState.task.task_id") == before
+    page.click("#pySave")
+    page.wait_for_function("pySelect.value && pyStatus.textContent.includes('已保存')")
+    page.click("#pyNew")
+    page.click("#pyOpen")
+    page.wait_for_function("pySource.value.includes('def scan')")
+    assert page.input_value("#pySource") == code
+    page.click("#pyStart")
+    page.wait_for_function("lastState.execution.name===pyName.value && lastState.execution.phase==='wait'")
+    page.click("#executionPause")
+    page.wait_for_function("lastState.execution.status==='PAUSED'")
+    page.fill("#pySource", "arm.wait(10)")
+    page.click("#executionResume")
+    page.wait_for_function("lastState.execution.status==='SUCCEEDED'", timeout=20000)
+    page.wait_for_function("pyOutput.textContent.includes('返回')")
+    data = page.evaluate("PiArmControl.request('run_get',{run_id:lastState.execution.run_id})")
+    assert data["run"]["snapshot"]["source"] == code
+    assert [s["line"] for s in data["steps"]] == [2, 3, 3, 3, 3, 4]
+    assert page.evaluate("lastState.hardware_type") == "mock"
+    page.click("#pyStart")
+    page.wait_for_function("lastState.execution.phase==='wait'")
+    page.click("#executionStop")
+    page.wait_for_function("lastState.execution.status==='CANCELED'")
+    page.click("#pyDelete")
+    page.click("#acceptAction")
+    page.wait_for_function("![...pySelect.options].some(o=>o.text===pyName.value)")
+    page.click("#stepsMode")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ws", default="ws://127.0.0.1:8766")
@@ -106,6 +160,7 @@ def main():
             assert model['x'] + model['width'] <= target['x'] and target['y'] + target['height'] < 1000
             page.locator('[data-view-target="programs"]').click()
             check_joint_steps(page, prefix)
+            check_python_script(page, prefix)
             page.locator("#programName").fill(prefix)
             page.locator("#programAdd").click()
             page.locator("#programSteps input[type=number]").fill("5")

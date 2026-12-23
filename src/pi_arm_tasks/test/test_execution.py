@@ -401,6 +401,50 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.store.program_save(dict(name="one", steps=[dict(type="wait", seconds=2)]), 0)
         self.assertEqual(self.store.program_get(first["id"]), first)
 
+    async def test_python_is_data_only_until_start_and_rechecks_feedback(self):
+        feedback = {("angle", 1): 7, ("current", 5): -0.5, ("torque", 5): -0.48}
+        self.adapter.python_feedback = feedback.copy
+        self.adapter.joint_position_deg = lambda axis: feedback["angle", axis]
+        self.adapter.check_joint_targets = lambda cmd, p: None
+        doc = dict(name="反馈", kind="python", source=(
+            'arm.move_absolute(1, 9)\n'
+            'print("反馈", arm.angle(1), arm.current(5), arm.torque(5))\n'
+            'if arm.angle(1) < 8:\n    arm.move_relative(1, 2)'))
+        saved = await self.engine.command("program_save", dict(program=doc))
+        self.assertEqual(saved["source"], doc["source"])
+        preview = await self.engine.command("program_validate", dict(program=doc))
+        self.assertTrue(preview["dynamic"])
+        self.assertEqual(preview["steps"][1]["text"], "反馈 9 -0.5 -0.48")
+        self.assertEqual(preview["step_count"], 2)
+        self.assertFalse(self.adapter.token or self.adapter.moves or self.adapter.stop_count)
+        self.adapter.arrive.clear()
+        run = await self.engine.command("program_start", dict(id=saved["id"], request_id="py-live"))
+        self.assertEqual(run["step_count"], 0)
+        await until(lambda: self.adapter.moves)
+        await self.engine.command("execution_pause", {})
+        self.adapter.arrive.set()
+        await until(lambda: self.engine.state()["status"] == "PAUSED")
+        self.assertFalse(self.engine.state()["script_log"])
+        feedback["angle", 1] = 7.5
+        await self.engine.command("execution_resume", {})
+        await until(lambda: not self.engine.active)
+        record = self.store.run_export(run["run_id"])
+        self.assertEqual(record["run"]["status"], "SUCCEEDED")
+        self.assertEqual([r["line"] for r in record["steps"]], [1, 2, 4])
+        self.assertEqual(record["steps"][1]["text"], "反馈 7.5 -0.5 -0.48")
+        self.assertEqual(self.adapter.moves[-1]["target_angle"], 9.5)
+        self.assertEqual(record["run"]["snapshot"]["source"], doc["source"])
+
+    async def test_python_stop_interrupts_script_before_motion(self):
+        self.adapter.python_feedback = lambda: {}
+        self.adapter.check_joint_targets = lambda cmd, p: None
+        doc = dict(name="停止", kind="python", source="arm.wait(10)\narm.move_absolute(1, 5)")
+        await self.engine.command("program_start", dict(program=doc, request_id="py-stop"))
+        await until(lambda: self.engine.state()["phase"] == "wait")
+        await self.engine.command("execution_stop", {})
+        self.assertEqual(self.engine.state()["status"], "CANCELED")
+        self.assertFalse(self.adapter.moves)
+
     async def test_joint_program_reanchors_relative_but_not_sweep(self):
         readings = iter([10.0, 12.03, 14.06, 14.09])
         selected = []

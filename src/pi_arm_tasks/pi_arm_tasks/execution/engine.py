@@ -11,6 +11,7 @@ import uuid
 from pi_arm_websocket.joint_angles import program_archive
 
 from .plan import JOINT_STEPS, MOTIONS, joint_command, number, validate_motion, validate_program
+from .python_program import Script
 from .store import utc_now, encode
 
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
@@ -42,6 +43,14 @@ class Engine:
 
     async def db(self, method, *args):
         return await asyncio.to_thread(getattr(self.store, method), *deepcopy(args))
+
+    async def prepare(self, document):
+        if document.get("kind") != "python":
+            return await self.adapter.freeze(validate_program(document)), None
+        script = await asyncio.to_thread(Script, document)
+        rows = await asyncio.to_thread(script.preview, self.adapter.python_feedback(),
+                                       self.adapter.check_joint_targets)
+        return rows, script
 
     def owned(self, params, connection, *, required=True):
         run = self.active
@@ -204,15 +213,19 @@ class Engine:
         async with self.lock:
             if command == "program_save":
                 document = program_archive(params.get("program"))
-                validate_program(document)
+                if document.get("kind") == "python":
+                    await asyncio.to_thread(Script, document)
+                else:
+                    validate_program(document)
                 return await self.db("program_save", document, params.get("revision", 0))
             if command == "program_delete":
                 await self.db("program_delete", params.get("id"), params.get("revision"))
                 return {}
             if command == "program_validate":
                 document = program_archive(params.get("program"))
-                steps = await self.adapter.freeze(validate_program(document))
-                return dict(valid=True, step_count=len(steps), steps=steps, program=document)
+                steps, script = await self.prepare(document)
+                return dict(valid=True, step_count=len(steps), steps=steps, program=document,
+                            dynamic=bool(script and script.dynamic))
             if command == "session_close":
                 run = self.owned(params, connection)
                 if run.step or params.get("abort"):
@@ -241,11 +254,17 @@ class Engine:
                     await self.db("program_get", params["id"]) if params.get("id")
                     else program_archive(params.get("program"))
                 )
-                steps = await self.adapter.freeze(validate_program(document))
+                steps, script = await self.prepare(document)
+                if script and not steps:
+                    raise ValueError("当前条件下没有运动、等待或日志指令")
                 run = await self.create("program", document["name"], "", epoch)
                 run.doc["request_id"] = request_id
                 run.frozen = dict(snapshot=deepcopy(document), steps=steps)
                 run.doc.update(program_kind=document.get("kind", "steps"), step_count=len(steps))
+                if script:
+                    run.doc.update(script_log=[], line=0)
+                    if script.dynamic:
+                        run.doc["step_count"] = 0
                 response = deepcopy(run.doc)
             else:
                 if command == "wait":
@@ -297,7 +316,7 @@ class Engine:
                 raise
             if not run.abort.is_set():
                 if command == "program_start":
-                    run.worker = asyncio.create_task(self.program(run, steps))
+                    run.worker = asyncio.create_task(self.program(run, steps, script))
                 elif command != "session_open":
                     run.worker = asyncio.create_task(self.single(run))
             return response
@@ -456,7 +475,11 @@ class Engine:
         await self.record(run)
         # 停止可能在落盘或目标受理期间到达，每个派发边界都再检查一次。
         await self.checkpoint(run)
-        if step["type"] == "wait":
+        if step["type"] == "log":
+            run.doc["script_log"] = (run.doc["script_log"] + [
+                dict(line=step["line"], text=step["text"], index=step["index"])
+            ])[-20:]
+        elif step["type"] == "wait":
             await self.wait_stationary(run, step)
         else:
             if run.last_motion_task:
@@ -532,16 +555,40 @@ class Engine:
             if not run.abort.is_set():
                 asyncio.create_task(self.stop(run, str(error), getattr(error, "code", 3105)))
 
-    async def program(self, run, steps):
+    async def program(self, run, steps, script=None):
         try:
-            for row in steps:
+            if script:
+                # 预览只用于预检。执行时在前一步之后恢复解释器，按当时反馈决策。
+                feedback = {}
+                iterator = script.rows(lambda kind, index: feedback.get((kind, index)))
+            else:
+                iterator = iter(steps)
+            while True:
                 await self.checkpoint(run)
+                if script:
+                    if script.dynamic:
+                        feedback = self.adapter.python_feedback()
+                    row = await asyncio.to_thread(next, iterator, None)
+                    await self.checkpoint(run)
+                else:
+                    row = next(iterator, None)
+                if row is None:
+                    break
+                if script:
+                    run.doc["line"] = row["line"]
+                    if row["type"] == "movej":
+                        self.adapter.check_joint_targets("movej", row["params"])
                 run.step = self.new_step(run, row)
                 await self.perform(run)
+            if script:
+                run.doc["step_count"] = run.doc["step_index"]
             await self.finish(run, "SUCCEEDED")
         except Exception as error:
             if not run.abort.is_set():
-                asyncio.create_task(self.stop(run, str(error), getattr(error, "code", 3105)))
+                message = str(error)
+                if script and run.doc.get("line") and not message.startswith("第 "):
+                    message = f"第 {run.doc['line']} 行 · {message}"
+                asyncio.create_task(self.stop(run, message, getattr(error, "code", 3105)))
 
     async def finish(self, run, status):
         if run.abort.is_set():

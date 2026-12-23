@@ -158,6 +158,8 @@ def joint_command(row, origin, check_target):
 
 def validate_program(document):
     document = program_archive(document)
+    if document.get("kind") == "python":
+        raise ValueError("请将 Python 源码与步骤程序分开保存")
     name = document.get("name")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
         raise ValueError("程序名称应为 1–80 个字符")

@@ -34,6 +34,7 @@ window.PiArmHistory = {
       joint_id:'关节',target_angle:'目标角度 °',origin_deg:'起点 °',count:'单程步数',cycles:'往返轮数',dwell_s:'每步停留 s'};
     function params(step) {
       if(!step) return '无对应步骤';
+      if(step.type==='log') return step.text;
       const values=step.type==='wait'?{seconds:step.seconds}:{...step.params};
       if (Number.isFinite(step.origin_deg)) values.origin_deg=step.origin_deg;
       if (values.joint_id) values.joint_id='J'+values.joint_id;
@@ -49,6 +50,11 @@ window.PiArmHistory = {
       const stop = run.stop_confirmed?'已确认':run.stop_unconfirmed?'未确认':'无确认记录';
       detail.replaceChildren(title,node('p',`运行编号 ${run.run_id} · ${statuses[run.status]||run.status} · 停止确认 ${stop}`));
       if (run.message) detail.append(node('p',run.message));
+      if (run.program_kind==='python' && run.snapshot?.source) {
+        const source=document.createElement('details');
+        source.append(node('summary','本次运行的 Python 源码'),node('pre',run.snapshot.source));
+        detail.append(source);
+      }
       if (bad) detail.append(action('定位失败步骤 '+bad.index,()=>detail.querySelector('.run-error')?.scrollIntoView({block:'center'})));
       if (compared) {
         detail.append(node('p',`按步骤序号比较 · ${compared.run.name} · ${compared.run.started_at}`),
@@ -60,7 +66,7 @@ window.PiArmHistory = {
         const card=node('article',''), other=ref.get(s.index);
         if (['FAILED','INTERRUPTED'].includes(s.status)) card.className='run-error';
         card.append(node('strong',`步骤 ${s.index}  ·  ${labels[s.type]||s.type}  ·  ${statuses[s.status]||s.status}`),
-          node('p',`任务 ${s.task_id||'—'}  ·  ${Number(s.elapsed_s||0).toFixed(3)} s`),
+          node('p',`${s.line?'第 '+s.line+' 行  ·  ':''}任务 ${s.task_id||'—'}  ·  ${Number(s.elapsed_s||0).toFixed(3)} s`),
           node('div',params(s)));
         if (s.message) card.append(node('div',s.message));
         if (compared) {

@@ -191,6 +191,30 @@ class Adapter:
             raise ValueError("点位的关节顺序不匹配")
         return point
 
+    def python_feedback(self):
+        """一次取同一帧。关节按模型顺序，电流和估算输出轴力矩按 CAN ID。"""
+        state = self.bridge.state_snapshot()
+        if not state or not state.hardware.connected:
+            return {}
+        hw = state.hardware
+        values = {}
+        if self.bridge.frame_model.feedback(hw)["valid"]:
+            for joint, radians in enumerate(hw.positions, 1):
+                values["angle", joint] = math.degrees(radians)
+        scale = hw.motor_amps_per_count
+        if not math.isfinite(scale) or scale <= 0:
+            return values
+        for i, can in enumerate(hw.motor_ids):
+            if (i >= min(len(hw.motor_fresh), len(hw.motor_iq_raw), len(hw.motor_errors))
+                    or not hw.motor_fresh[i] or hw.motor_errors[i] or abs(hw.motor_iq_raw[i]) > 2048):
+                continue
+            amps = hw.motor_iq_raw[i] * scale
+            values["current", can] = amps
+            if (i < len(hw.motor_nm_per_amp) and math.isfinite(hw.motor_nm_per_amp[i])
+                    and hw.motor_nm_per_amp[i] > 0):
+                values["torque", can] = amps * hw.motor_nm_per_amp[i]
+        return values
+
     async def freeze(self, steps):
         catalog = await asyncio.to_thread(self.bridge.points.list)
         output = []
