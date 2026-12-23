@@ -1,4 +1,5 @@
 #include "pi_arm_can/can_driver.hpp"
+#include "poll_schedule.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -16,6 +17,7 @@
 #include <linux/can/raw.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -186,6 +188,12 @@ void CanDriver::start()
             "' is already owned by another Pi Arm process: " + detail);
   }
 
+  wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (wake_fd_ < 0) {
+    const auto message = std::string("cannot create CAN wake event: ") + std::strerror(errno);
+    release_interface_lease();
+    throw std::runtime_error(message);
+  }
   mode_.store(DriverMode::FAULT);
   running_.store(true);
   try {
@@ -251,10 +259,18 @@ void CanDriver::stop() noexcept
     for (const auto & t : torque_stream_) {torque_ids.push_back(t.motor_id);}
   }
   if (!torque_ids.empty()) {stop_motors(torque_ids);}
-  stop_requested_.store(true);
+  {
+    std::lock_guard<std::mutex> lock(tx_mutex_);
+    stop_requested_.store(true);
+    wake_io();
+  }
   tx_cv_.notify_all();
   if (io_thread_.joinable()) {
     io_thread_.join();
+  }
+  if (wake_fd_ >= 0) {
+    ::close(wake_fd_);
+    wake_fd_ = -1;
   }
   release_interface_lease();
   discard_pending_batches();
@@ -346,6 +362,14 @@ bool CanDriver::validate_motor_id(const std::uint8_t motor_id) const noexcept
   return states_.find(motor_id) != states_.end();
 }
 
+void CanDriver::wake_io() noexcept
+{
+  // Called under tx_mutex_. A full nonblocking counter is already readable.
+  if (wake_fd_ >= 0) {
+    while (::eventfd_write(wake_fd_, 1) < 0 && errno == EINTR) {}
+  }
+}
+
 bool CanDriver::enqueue_batch(TxBatch batch, const bool high_priority)
 {
   {
@@ -360,8 +384,8 @@ bool CanDriver::enqueue_batch(TxBatch batch, const bool high_priority)
     } else {
       tx_queue_.push_back(std::move(batch));
     }
+    if (tx_queue_.size() == 1U) {wake_io();}
   }
-  tx_cv_.notify_one();
   return true;
 }
 
@@ -767,22 +791,6 @@ std::unordered_map<std::uint8_t, MotorState> CanDriver::snapshot() const
   return states_;
 }
 
-std::vector<CanFrame> CanDriver::make_poll_batch(const std::size_t sequence) const
-{
-  std::vector<CanFrame> frames;
-  const bool include_status1 = (sequence % config_.status1_poll_divider) == 0U;
-  frames.reserve(config_.motor_ids.size() * (include_status1 ? 3U : 2U));
-  for (const auto id : config_.motor_ids) {
-    frames.push_back(make_request(id, Opcode::READ_STATUS_2));
-    frames.push_back(make_request(id, Opcode::READ_MULTI_TURN_ANGLE));
-    if (include_status1) {
-      frames.push_back(make_request(id, Opcode::READ_STATUS_1));
-    }
-  }
-  return frames;
-}
-
-
 bool CanDriver::start_torque_stream(const std::vector<TorqueStream> & targets)
 {
   std::lock_guard<std::mutex> lock(control_tx_mutex_);
@@ -866,7 +874,7 @@ void CanDriver::io_loop() noexcept
 {
   auto next_poll = std::chrono::steady_clock::now();
   auto next_connect = next_poll;
-  std::size_t poll_sequence = 0U;
+  detail::PollSchedule schedule(config_);
   while (!stop_requested_.load()) {
     if (mode_.load() == DriverMode::FAULT) {
       close_socket();
@@ -896,7 +904,7 @@ void CanDriver::io_loop() noexcept
           }
           mode_.store(DriverMode::MONITORING);
           next_poll = std::chrono::steady_clock::now();
-          poll_sequence = 0U;
+          schedule.reset();
         } catch (const std::exception & error) {
           set_fault(error.what());
         }
@@ -934,17 +942,21 @@ void CanDriver::io_loop() noexcept
     if (now >= next_poll && mode_.load() != DriverMode::EXCLUSIVE_MANAGEMENT) {
       if (config_.allow_torque) {poll_torque();}
       if (mode_.load() == DriverMode::FAULT) {continue;}
-      if (!write_batch(make_poll_batch(poll_sequence++), false, connection_generation_.load())) {continue;}
+      std::shared_lock<std::shared_mutex> lock(state_mutex_);
+      const auto & frames = schedule.next(states_, mode_.load(), now);
+      lock.unlock();
+      if (!write_batch(frames, false, connection_generation_.load())) {continue;}
       do {
         next_poll += config_.state_poll_interval;
       } while (next_poll <= now);
     }
-    // Socket ownership stays in this thread. Bound command latency while also
-    // draining queued replies immediately when poll reports readable data.
-    const auto until_poll = std::chrono::duration_cast<std::chrono::milliseconds>(
-      next_poll - std::chrono::steady_clock::now()).count();
-    receive_frame(mode_.load() == DriverMode::EXCLUSIVE_MANAGEMENT ? 10 :
-      static_cast<int>(std::clamp<std::int64_t>(until_poll, 0, 10)));
+    // A single event can cover multiple batches. Recheck the queue after each
+    // send without blocking, while still servicing incoming frames and polls.
+    using Clock = std::chrono::steady_clock;
+    const Clock::duration max_wait = std::chrono::milliseconds(10);
+    const auto wait = mode_.load() == DriverMode::EXCLUSIVE_MANAGEMENT ? max_wait :
+      std::clamp(next_poll - Clock::now(), Clock::duration::zero(), max_wait);
+    receive_frame(have_batch ? Clock::duration::zero() : wait);
   }
   close_socket();
   discard_pending_batches();
@@ -984,11 +996,13 @@ bool CanDriver::write_batch(
   return true;
 }
 
-void CanDriver::receive_frame(const int timeout_ms) noexcept
+void CanDriver::receive_frame(const std::chrono::steady_clock::duration timeout) noexcept
 {
   if (!stop_requested_.load()) {
-    struct pollfd descriptor {socket_fd_, POLLIN, 0};
-    const int result = ::poll(&descriptor, 1, timeout_ms);
+    struct pollfd descriptors[] = {{socket_fd_, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(timeout);
+    const struct timespec wait {0, static_cast<long>(ns.count())};
+    const int result = ::ppoll(descriptors, 2, &wait, nullptr);
     if (result < 0) {
       if (errno == EINTR) {
         return;
@@ -999,13 +1013,17 @@ void CanDriver::receive_frame(const int timeout_ms) noexcept
     if (result == 0) {
       return;
     }
-    if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+    if (((descriptors[0].revents | descriptors[1].revents) & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
       if (!stop_requested_.load()) {
-        set_fault("SocketCAN receive socket reported an error");
+        set_fault("CAN socket or wake event reported an error");
       }
       return;
     }
-    if ((descriptor.revents & POLLIN) == 0) {
+    if ((descriptors[1].revents & POLLIN) != 0) {
+      eventfd_t count;
+      while (::eventfd_read(wake_fd_, &count) < 0 && errno == EINTR) {}
+    }
+    if ((descriptors[0].revents & POLLIN) == 0) {
       return;
     }
 

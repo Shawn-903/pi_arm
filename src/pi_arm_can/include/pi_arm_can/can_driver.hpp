@@ -160,10 +160,10 @@ private:
 
   bool validate_motor_id(std::uint8_t motor_id) const noexcept;
   bool enqueue_batch(TxBatch batch, bool high_priority = false);
-  std::vector<CanFrame> make_poll_batch(std::size_t poll_sequence) const;
+  void wake_io() noexcept;
   void io_loop() noexcept;
   void poll_torque() noexcept;
-  void receive_frame(int timeout_ms) noexcept;
+  void receive_frame(std::chrono::steady_clock::duration timeout) noexcept;
   void open_socket();
   void discard_pending_batches() noexcept;
   bool write_batch(const std::vector<CanFrame> & frames, bool requires_control,
@@ -205,6 +205,7 @@ private:
   // 进程独占锁：占用同一 CAN 接口时只能有一个驱动，与任务的运动租约不同。
   int lease_fd_{-1};
   int socket_fd_{-1};
+  int wake_fd_{-1};
 };
 
 const char * to_string(DriverMode mode) noexcept;

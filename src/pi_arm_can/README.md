@@ -25,6 +25,14 @@ CAN ID 为 `0x140 + motor_id`，六轴 ID 1–6、DLC 8。主要命令：
 
 在 C++ 中使用时，先用 `DriverConfig` 设置接口和电机 ID，再构造 `CanDriver` 并调用 `start()` 启动轮询。`snapshot()` 返回按电机 ID 索引的反馈缓存，角度、状态有效标志和更新时间用于判断数据是否可用；`stop()` 结束驱动线程并关闭连接。上层硬件后端通过驱动的控制模式、位置队列及管理接口发送命令，调用示例见 [backend.cpp](../pi_arm_hardware/src/backend.cpp)。
 
+## 反馈轮询
+
+[轮询调度](src/poll_schedule.hpp)在普通 100 Hz 档先连续发送六轴 `0x92`，多圈角始终取自该命令。随后按轴判断是否需要 `0x9C`，最后按电机列表顺序把六个 `0x9A` 分散到十个周期，每轮最多一条。首次连接和重连也从第一个时隙开始，等六轴状态均有效后再判断控制许可。
+
+控制模式下，只有本轴在上一轮轮询后实际收到、且年龄不超过 10 ms 的 `0xA4` 或 `0xA1` 应答才能替代一次状态 2 查询。未使能、故障、缺少有效状态或应答缺失时补查本轴，监测与只读模式查询全部轴。补查只更新状态 2，不能确认位置保持或续期力矩应答。50 Hz 档和维护工具原有的查询顺序不变。
+
+发送队列从空变为非空时，通过 `eventfd` 唤醒等待 SocketCAN 的收发线程。每次发送后继续检查接收与轮询期限。升级时一起重建 `pi_arm_can` 和 `pi_arm_hardware`，避免旧程序与新驱动混用。
+
 ## 连接与恢复
 
 接口尚未出现或 SocketCAN 收发失败时，驱动记录连接状态和错误，每秒尝试重新连接；上层硬件节点继续发布诊断。接口恢复后重新读取电机反馈，恢复期间保持对该 CAN 接口的独占使用。
@@ -39,4 +47,4 @@ ROM 写零后完整断电、上电，再核对反馈和姿态并生成新参考�
 
 ## 验证
 
-`test/test_pi_arm_can.cpp` 覆盖帧编码与解析；`test/test_vcan_motor_emulator.py` 检查模拟器协议。虚拟总线停止、重启与 ROM 场景见 [scripts/README.md](../../scripts/README.md)。
+[协议测试](test/test_pi_arm_can.cpp)覆盖帧编码与解析，[轮询测试](test/test_poll_schedule.cpp)检查两档频率、各轴应答复用、补查及重连，[模拟器测试](test/test_vcan_motor_emulator.py)检查模拟器协议。虚拟总线停止、重启与 ROM 场景见 [scripts/README.md](../../scripts/README.md)。
