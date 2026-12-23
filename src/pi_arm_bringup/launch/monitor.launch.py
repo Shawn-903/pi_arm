@@ -20,6 +20,8 @@ def generate_launch_description():
                 " ",
                 description_file,
                 " backend:=real",
+                # Keep standalone monitoring and commissioning at their existing CAN rate.
+                " control_rate_hz:=50",
                 " can_interface:=",
                 can_interface,
                 " cable_kinematics_file:=",

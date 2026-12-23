@@ -4,7 +4,7 @@
 
 ## 控制与采集频率
 
-普通启动 `bringup.launch.py` 默认使用 `control_rate_hz:=50`，可选实验档 `control_rate_hz:=100`。此参数同时设置 controller_manager 更新率和 CAN 反馈周期。两档均保留每周期、每轴的多圈角查询。
+普通启动 `bringup.launch.py` 默认使用 `control_rate_hz:=100`，需要 50 Hz 时显式传入 `control_rate_hz:=50`。此参数同时设置 controller_manager 更新率和 CAN 反馈周期。两档均保留每周期、每轴的多圈角查询，速度取自电机状态 2 回包。
 
 | 控制频率 | 多圈角 0x92 | 状态 2（含 Iq、转速） | 状态 1（含故障位） |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@
 
 查询顺序和补查条件见 [CAN 轮询](../pi_arm_can/README.md#反馈轮询)。插件在 read() 更新后唤醒独立发布线程，向 `/pi_arm/hardware_state` 发布最新快照。慢消费者可能漏帧。管理器汇总、网页推送、只读监测和轨迹控制器的状态发布有各自的频率。
 
-100 Hz 需要在目标硬件上复核 CAN 应答、总线错误、CPU 调度及周期超时。虚拟 CAN 不模拟实际线速和 SPI 延迟。未通过带载验证前保留默认档。更改频率需重新启动，不能在运行中切换。采集与检查实际间隔见[力矩记录](../../scripts/README.md#六电机运行力矩采集)。
+独立监测和调试入口 `monitor.launch.py` 维持 50 Hz 的 CAN 轮询。切换普通控制频率需要重新启动控制服务。更换硬件或负载后应复核 CAN 应答、总线错误和周期超时。虚拟 CAN 不模拟实际线速和 SPI 延迟。采集与检查实际间隔见[力矩记录](../../scripts/README.md#六电机运行力矩采集)。
 
 ## 入口与配置
 
@@ -23,7 +23,7 @@
 | [monitor.launch.py](launch/monitor.launch.py) | 只读硬件监测基础入口 |
 | [monitor_web.launch.py](launch/monitor_web.launch.py) | 将只读硬件监测接入 WebSocket，供网页查看反馈与诊断 |
 | [commissioning_web.launch.py](launch/commissioning_web.launch.py) | 维护模式：方向测试、软件标零任务服务与 WebSocket |
-| [controllers.yaml](config/controllers.yaml) | 默认控制频率 50 Hz、六轴顺序、轨迹和力矩控制器及 JTC 容差 |
+| [controllers.yaml](config/controllers.yaml) | 默认控制频率 100 Hz、六轴顺序、轨迹和力矩控制器及 JTC 容差 |
 | [manager.yaml](config/manager.yaml) | 默认到位容差 0.2°、连续稳定 0.5 s、收敛等待 10 s |
 
 加载 ROS 和工作区环境后，可用 `ros2 launch pi_arm_bringup bringup.launch.py hardware_type:=mock` 启动模拟控制链。根目录的 `scripts/start_web.sh` 会调用相应 launch，并同时启动网页 HTTP 服务。

@@ -132,7 +132,7 @@ def generate_launch_description():
             DeclareLaunchArgument("can_interface", default_value="can0"),
             DeclareLaunchArgument("software_zero_file", default_value=""),
             DeclareLaunchArgument("bitrate", default_value="1000000"),
-            DeclareLaunchArgument("control_rate_hz", default_value="50", choices=["50", "100"]),
+            DeclareLaunchArgument("control_rate_hz", default_value="100", choices=["50", "100"]),
             DeclareLaunchArgument(
                 "cable_kinematics_file",
                 default_value="",

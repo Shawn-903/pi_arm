@@ -144,7 +144,7 @@ ros2 topic echo /pi_arm/state --once
 
 ## 备份与恢复
 
-当前发布版本为 `V0.74`。项目使用 `main` 和工作分支 `refactor/code-organization`。版本规则及更新记录见[版本管理](docs/versioning.md)。
+当前发布版本为 `V0.75`。项目使用 `main` 和工作分支 `refactor/code-organization`。版本规则及更新记录见[版本管理](docs/versioning.md)。
 
 历史重复定位测试 1.0 的恢复标签为 `repeatability-v1.0`（`95b65be`），本轮重构前基线为 `baseline/pre-refactor-20261116`（`7010186`）。
 
@@ -177,7 +177,7 @@ git worktree add --detach ../pi_arm-V0.5 V0.5
 
 ## 开发验证与使用范围
 
-用[六电机运行力矩采集](scripts/README.md#六电机运行力矩采集)同步记录关节角、速度、编码器、Iq 和估算输出轴力矩，支持按时间段离线统计。普通启动默认 50 Hz，可选 [100 Hz 实验档](src/pi_arm_bringup/README.md#控制与采集频率)。
+用[六电机运行力矩采集](scripts/README.md#六电机运行力矩采集)同步记录关节角、速度、编码器、Iq 和估算输出轴力矩，支持按时间段离线统计。普通启动默认 [100 Hz](src/pi_arm_bringup/README.md#控制与采集频率)，需要 50 Hz 时在启动命令后加 `control_rate_hz:=50`。
 
 包测试、离线浏览器和 vcan 测试入口见 [scripts/README.md](scripts/README.md)。
 
