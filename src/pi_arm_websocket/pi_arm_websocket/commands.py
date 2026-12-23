@@ -6,8 +6,9 @@ from typing import Any, TYPE_CHECKING
 
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import PoseStamped
+from pi_arm_interfaces.msg import JointEffort
 from pi_arm_interfaces.action import DirectMove, MoveJ, MoveJs, MoveL
-from pi_arm_interfaces.srv import AxisTest, ManageMotor, StopMotion, PreviewMotion, SetTeaching, SetZeroReference
+from pi_arm_interfaces.srv import AxisTest, TorqueControl, ManageMotor, StopMotion, PreviewMotion, SetTeaching, SetZeroReference
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .motion_limits import (
@@ -30,6 +31,60 @@ if TYPE_CHECKING:
 class CommandGateway:
     def __init__(self, bridge: RosBridge) -> None:
         self.bridge = bridge
+        self._joint_stream = None
+
+    async def stop_torque(self, session_id):
+        result = await self.bridge.call_service("torque", TorqueControl.Request(
+            operation="stop", session_id=session_id))
+        if self._joint_stream and self._joint_stream.session_id == result.session_id:
+            self._joint_stream = None
+        return result
+
+    async def _torque(self, command, params, connection_id):
+        if not self.bridge.commissioning and self.bridge.hardware_type != "real":
+            raise ProtocolError(CODE_STATE_UNAVAILABLE, "力矩控制需要 CAN 后端")
+        if command == "torque_start":
+            if not connection_id:
+                raise ProtocolError(CODE_INVALID_PARAMS, "需要有效连接")
+            req = TorqueControl.Request(operation="start", owner=connection_id)
+            target = None
+            if set(params) == {"joint_torques_nm"} and not self.bridge.commissioning:
+                target = required_vector(params, "joint_torques_nm", 6)
+                if not any(target):
+                    raise ProtocolError(CODE_INVALID_PARAMS, "全零目标请用停止命令")
+            elif (set(params) == {"motor_id", "torque_nm"} and type(params["motor_id"]) is int
+                  and 1 <= params["motor_id"] <= 6):
+                req.motor_id = params["motor_id"]
+                req.torque_nm = required_float(params, "torque_nm")
+                if not req.torque_nm:
+                    raise ProtocolError(CODE_INVALID_PARAMS, "单电机力矩不能为零")
+            else:
+                raise ProtocolError(CODE_INVALID_PARAMS, "需要六维关节目标或单电机编号与力矩")
+            result = await self.bridge.call_service("torque", req)
+            self._joint_stream = None
+            if target is not None:
+                self._joint_stream = JointEffort(session_id=result.session_id, effort_nm=target)
+                self._joint_owner = connection_id
+        else:
+            stopping = command == "torque_stop"
+            session = integer_param(params, "session_id", default=0 if stopping else None,
+                                    allow_zero=stopping)
+            if session > 0xffffffff or set(params) - {"session_id"}:
+                raise ProtocolError(CODE_INVALID_PARAMS, "无效的力矩会话")
+            msg = self._joint_stream
+            if stopping:
+                result = await self.stop_torque(session)
+            elif msg is not None and msg.session_id == session:
+                if connection_id != self._joint_owner:
+                    raise ProtocolError(CODE_STATE_UNAVAILABLE, "力矩会话属于其他连接")
+                msg.sequence += 1
+                msg.stamp = self.bridge.get_clock().now().to_msg()
+                self.bridge.effort_pub.publish(msg)
+                return {"cmd": command, "session_id": session, "sequence": msg.sequence}
+            else:
+                result = await self.bridge.call_service("torque", TorqueControl.Request(
+                    operation="heartbeat", owner=connection_id, session_id=session))
+        return {"cmd": command, "session_id": result.session_id, "message": result.message}
 
     @staticmethod
     def _params_for_log(params: dict[str, Any]) -> Any:
@@ -47,7 +102,7 @@ class CommandGateway:
             request = parse_request(raw)
             msg_id = request.msg_id
             quiet = request.command in {'task_get', 'execution_state', 'get_state', 'session_heartbeat',
-                                        'request_get', 'program_list', 'run_list', 'run_get'}
+                                        'request_get', 'program_list', 'run_list', 'run_get', 'axis_test_heartbeat', 'torque_heartbeat'}
             if not quiet:
                 self.bridge.get_logger().info(
                 f"WS 请求: msg_id={msg_id} cmd={request.command} "
@@ -104,6 +159,14 @@ class CommandGateway:
             return await asyncio.to_thread(dispatch_points, self.bridge, command, params)
         if self.bridge.read_only:
             raise ProtocolError(CODE_STATE_UNAVAILABLE, "只读排查模式：仅查看反馈，不提供控制服务")
+        if command in ("torque_start", "torque_heartbeat", "torque_stop"):
+            return await self._torque(command, params, connection_id)
+        if (command in ("stop_motion", "motor_stop", "execution_stop") and
+                (self.bridge.commissioning or getattr(self.bridge, "hardware_type", "") == "real")):
+            snapshot = self.bridge.state_snapshot()
+            if snapshot and getattr(snapshot.hardware, "torque_active", False):
+                result = await self.stop_torque(snapshot.hardware.torque_session_id)
+                return {"cmd": command, "stop_confirmed": True, "message": result.message}
         if getattr(self.bridge, 'connect_execution', False) and not self.bridge.commissioning:
             if command in EXECUTION_COMMANDS or ((params.get('session_id') or params.get('request_id')) and
                     command in ('move', 'movej', 'movel', 'movejs', 'motor_move', 'output_move', 'move_preset')):
@@ -153,12 +216,14 @@ class CommandGateway:
             self.bridge.commissioning and command in {"motor_stop", "stop_motion"}
         ):
             if not self.bridge.commissioning:
-                raise ProtocolError(CODE_STATE_UNAVAILABLE, "需要 --commissioning 单轴测试模式")
+                raise ProtocolError(CODE_STATE_UNAVAILABLE, "位置步进仅供维护模式（commissioning）")
             ros_request = AxisTest.Request()
             ros_request.operation = {"axis_test": "start", "axis_test_heartbeat": "heartbeat"}.get(command, "stop")
             ros_request.test_id = integer_param(params, "test_id", default=0, allow_zero=True)
             if ros_request.operation == "start":
                 ros_request.space = str(params.get("space", ""))
+                if ros_request.space not in ("motor", "joint"):
+                    raise ProtocolError(CODE_INVALID_PARAMS, "方向点动只接受 motor 或 joint")
                 ros_request.axis_id = integer_param(params, "axis_id")
                 ros_request.delta_deg = required_float(params, "delta_deg")
                 ros_request.speed_deg_s = self._angular_speed(params, "speed_deg_s")

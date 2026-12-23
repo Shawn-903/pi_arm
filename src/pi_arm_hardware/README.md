@@ -6,7 +6,9 @@ ros2_control 的 `SystemInterface` 插件包，通过六轴 Backend 将关节命
 
 | 文件 | 职责 |
 | --- | --- |
-| [pi_arm_system.cpp](src/pi_arm_system.cpp) | 插件生命周期、position/velocity 接口、硬件状态发布和管理服务 |
+| [pi_arm_system.cpp](src/pi_arm_system.cpp) | 插件生命周期、position/velocity/effort 接口、硬件状态发布和管理服务 |
+| [joint_effort_controller.cpp](src/joint_effort_controller.cpp) | 接收六维目标，在控制周期内写入关节 effort 接口和会话信息 |
+| [torque.cpp](src/torque.cpp) | 力矩会话、按反馈换算六轴电流、续期与整组停止 |
 | [backend.cpp](src/backend.cpp) | RealBackend、实机反馈有效性、租约、停止确认、保持与拖拽示教 |
 | [mock_backend.cpp](src/mock_backend.cpp) | MockBackend，提供确定性的命令反馈和模拟管理操作 |
 | [backend_common.hpp](src/backend_common.hpp) | 两种后端共用的配置校验、速度限幅和关节与电机依赖关系 |
@@ -19,7 +21,19 @@ ros2_control 的 `SystemInterface` 插件包，通过六轴 Backend 将关节命
 | [motion_write_gate.hpp](include/pi_arm_hardware/motion_write_gate.hpp) | 新控制器命令与当前运动租约匹配，隔离旧目标 |
 | [motion_detector.hpp](include/pi_arm_hardware/motion_detector.hpp) | 基于新鲜编码器角度和持续速度的反馈运动判定、防抖与稳定期 |
 
-配置、R10 参考与零点流程见 [config/README.md](config/README.md)。插件描述为 [pi_arm_hardware_plugin.xml](pi_arm_hardware_plugin.xml)，由 [bringup](../pi_arm_bringup/README.md) 加载。控制器通过 position/velocity 接口提交关节目标，后端转换后发送给 CAN 驱动；反馈沿相反方向换算并发布。
+配置、R10 参考与零点流程见 [config/README.md](config/README.md)。插件描述为 [pi_arm_hardware_plugin.xml](pi_arm_hardware_plugin.xml)，由 [bringup](../pi_arm_bringup/README.md) 加载。位置控制器通过 position/velocity 接口提交目标。力矩控制器通过 effort 接口提交目标。后端转换后发送给 CAN 驱动，反馈沿相反方向换算并发布。
+
+## 关节力矩控制
+
+普通可写 CAN 后端加载 `joint_trajectory_controller` 和 `joint_effort_controller`。两个控制器可同时处于 active，分别占用位置与速度接口、力矩接口。底层每次仅允许一种输出。只读监测不提供力矩服务，维护模式保留单电机预紧和独立的位置方向测试。
+
+1. 普通模式要求六轴静止、使能、反馈有效、已完成标定且位置任务已结束。向 `/pi_arm/hardware/torque` 发送 [TorqueControl](../pi_arm_interfaces/srv/TorqueControl.srv)，填写 `operation=start` 和非空 `owner`，`motor_id=0`、`torque_nm=0`。成功响应分配 `session_id`，等第一帧目标才开始输出。
+2. 向 `/joint_effort_controller/commands` 发布 [JointEffort](../pi_arm_interfaces/msg/JointEffort.msg)。填入 ROS 当前时间、会话号、从 1 开始严格递增的序号和按 J1～J6 排列的六个 N·m 值。J3、J4、J5 按复合关节总角定义。发布端可逐帧改变目标，建议每 20～100 ms 一帧。QoS 为可靠、深度 1。发送端和控制器需要同步时钟。
+3. 订阅回调只更新实时缓冲区。控制器忽略激活前、未来和超过 150 ms 的样本。硬件层拒绝旧会话和重复或倒退的序号。树莓派每个控制周期（默认 20 ms，实验档 10 ms）从 `read()` 取得编码器姿态和传动速度逆映射 `B = ∂q/∂θ输出轴`，在 `write()` 按虚功关系计算 `τ输出轴 = Bᵀ τ关节`，再按安装方向、电机常数、减速比及电流分辨率换算。CAN 驱动按组更新六路 0xA1 帧，帧在总线上依次发送。
+4. `/pi_arm/hardware_state` 的 `torque_sequence` 记录已接收的最新序号，`torque_cycles` 记录已提交的本地输出周期数。查看 `torque_streaming`、`torque_targets_raw`、`motor_iq_raw`、`torque_status` 和停止确认状态。电流估算无法直接测得实际绳张力，当前接口不自动补偿重力。
+5. 结束时向同一服务发送 `operation=stop` 和当前会话号。没有新目标达 400 ms、普通控制循环中断超过 120 ms、控制器停用、目标全零或整组低于分辨率、非有限目标、超峰值、应答丢失等情况均触发停止。输出轴单次行程限 5°，连续操作相对起点限 30°，速度限 20°/s。超过额定力矩时本次输出总时长限 1 s。整组 0x81 撤力后需重新发起位置任务，负载需外部支撑。
+
+单电机请求使用同一服务，`motor_id` 为 1～6，`torque_nm` 为有符号的减速器输出轴力矩。用相同 `owner`、`session_id` 和 `operation=heartbeat` 确认并续期。维护模式使用 `/pi_arm/commissioning/torque`。接入示例与故障回归见[虚拟 CAN 验证](../../scripts/README.md#普通模式六轴力矩回归)。
 
 ## 关键行为
 
@@ -64,7 +78,7 @@ ros2_control 的 `SystemInterface` 插件包，通过六轴 Backend 将关节命
 - 位置运动标志清除后，还需满足 300 ms 停稳条件。停稳计时与位置窗口并行，持续速度或漂移会重新计时。
 - 每次新 CAN 回包推进一次检测。缺失/非有限反馈、时间倒退或超过 250 ms 的采样间断会重建检测器，并重新积累稳定反馈。使用运动标志时同时检查 `fresh`、连接、标定和运动学状态。
 
-manager 在已到位任务之后持续检查实际位置、速度和关节运动标志。窗口有效时，电机运动标志单独置位不会阻止下一步。首次启动和失去有效记录后仍检查原始运动标志。
+manager 在已到位任务之后持续检查实际位置、速度和关节运动标志。窗口有效时，电机运动标志单独置位不会阻止下一步。关节标志由[到位与保持窗口](../pi_arm_manager/README.md#到位与保持)逐轴核验小幅往返。首次启动和失去有效记录后仍检查原始运动标志。
 
 ## 验证
 

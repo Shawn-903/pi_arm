@@ -30,10 +30,13 @@ window.PiArmHistory = {
     const localDay = d => [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
     const names={vel:'关节速度 °/s',acc:'关节加速度 °/s²',linear_vel:'直线速度 mm/s',linear_acc:'直线加速度 mm/s²',
       angular_vel:'角速度 °/s',angular_acc:'角加速度 °/s²',target:'目标',targets:'目标',max_speed:'速度 °/s',
-      output_speed_limit:'输出轴限速 °/s',delta:'增量',axis:'轴索引',space:'空间',seconds:'等待 s'};
+      output_speed_limit:'输出轴限速 °/s',delta:'增量',axis:'轴索引',space:'空间',seconds:'等待 s',
+      joint_id:'关节',target_angle:'目标角度 °',origin_deg:'起点 °',count:'单程步数',cycles:'往返轮数',dwell_s:'每步停留 s'};
     function params(step) {
       if(!step) return '无对应步骤';
-      const values=step.type==='wait'?{seconds:step.seconds}:step.params||{};
+      const values=step.type==='wait'?{seconds:step.seconds}:{...step.params};
+      if (Number.isFinite(step.origin_deg)) values.origin_deg=step.origin_deg;
+      if (values.joint_id) values.joint_id='J'+values.joint_id;
       return Object.entries(values).sort(([a],[b])=>a.localeCompare(b)).filter(([key])=>!['request_id','session_id'].includes(key)).map(([k,v])=>{
         const value=Array.isArray(v)?v.join(' / '):typeof v==='object'?JSON.stringify(v):v;
         return `${names[k]||k}  ${value}`;

@@ -18,9 +18,10 @@ let targetsInitialized = false;
 let acceptedTaskId = null;
 let acceptedRunId = null;
 let ownAxisTest = null;
+let torquePress = null;
 const axisTestRecords = [];
 const pending = new Map();
-const stopCommands = new Set(["stop_motion", "motor_stop", "execution_stop", "axis_test_stop"]);
+const stopCommands = new Set(["stop_motion", "motor_stop", "execution_stop", "axis_test_stop", "torque_stop"]);
 const motionCommands = new Set([
   "motor_move",
   "move",
@@ -179,7 +180,7 @@ function refreshControlGate() {
     !lastState?.read_only &&
     lastState?.hardware_connected &&
     lastState.task?.status !== 1 &&
-    !lastState.axis_test?.active &&
+    !lastState.axis_test?.active && !lastState.torque?.active &&
     acceptedTaskId === null &&
     ![...pending.values()].some(
       (item) =>
@@ -215,7 +216,7 @@ function refreshControlGate() {
   document.querySelectorAll('[data-cmd="enable_motor"]').forEach(button => {
     if (!fresh || powerBusy || occupied || launching || stopping ||
         lastState?.execution?.stop_unconfirmed || lastState?.hold_error ||
-        lastState?.task?.status === 1 || lastState?.axis_test?.active) button.disabled = true;
+        lastState?.task?.status === 1 || lastState?.axis_test?.active || lastState?.torque?.active) button.disabled = true;
   });
   const teachingPending = [...pending.values()].some((item) => item.cmd === "set_teaching");
   const teaching = lastState?.teaching_active === true;
@@ -247,7 +248,7 @@ function refreshControlGate() {
           ? "可清除错误；当前后端尚无重启服务，需编译重启新版程序"
           : "可操作：可先清除错误；若仍故障，可选择电机重启，后端再次核验静止与停止应答";
   updateDiagnostics(lastState, fresh);
-  refreshAxisTests(fresh);
+  refreshAxisTests(fresh, powerBusy);
   refreshPresetPoses(fresh, permitted);
   els.safetyState.textContent = connected
     ? !fresh
@@ -361,6 +362,7 @@ function connect() {
       item.reject?.(new Error("连接已断开"));
     }
     pending.clear();
+    endTorquePress(false);
     ownAxisTest = null;
     lastState = null;
     lastStateAt = 0;
@@ -379,6 +381,7 @@ function connect() {
 }
 
 function sendCommand(cmd, params = {}, options = {}) {
+  if (stopCommands.has(cmd)) endTorquePress(false);
   if (stopCommands.has(cmd)) window.PiArmWorkspace.dismiss();
   if (motionCommands.has(cmd) && (queued(runStarts) || queued(stopCommands) ||
       acceptedRunId !== null || lastState?.motion_stop_pending || lastState?.motion_stop_failed ||
@@ -427,10 +430,10 @@ function sendCommand(cmd, params = {}, options = {}) {
     return false;
   }
   if (
-    cmd === "axis_test" &&
+    ["axis_test", "torque_start"].includes(cmd) &&
     (ownAxisTest !== null ||
       [...pending.values()].some((item) =>
-        ["axis_test", "reset_motor", "reboot_motor", "set_zero_reference"].includes(item.cmd),
+        ["axis_test", "torque_start", "reset_motor", "reboot_motor", "set_zero_reference"].includes(item.cmd),
       ))
   )
     return false;
@@ -475,6 +478,7 @@ function sendCommand(cmd, params = {}, options = {}) {
   };
   const timer = setTimeout(() => {
     pending.delete(payload.msg_id);
+    if (cmd === "torque_start") endTorquePress(false);
     if (stopCommands.has(cmd)) showStopWarning("控制器响应超时，请核对机械臂状态");
     options.reject?.(new Error("运动请求响应超时，结果未知"));
     if (["reset_motor", "reboot_motor"].includes(cmd))
@@ -497,10 +501,10 @@ function sendCommand(cmd, params = {}, options = {}) {
         }
       : null;
   if (record) axisTestRecords.push(record);
-  pending.set(payload.msg_id, { cmd, timer, record, resolve: options.resolve, reject: options.reject });
+  pending.set(payload.msg_id, { cmd, timer, record, press: cmd.startsWith("torque_") ? torquePress : null, resolve: options.resolve, reject: options.reject });
   ws.send(JSON.stringify(payload));
   refreshControlGate();
-  if (cmd !== "axis_test_heartbeat") log("发送命令", payload);
+  if (!["axis_test_heartbeat", "torque_heartbeat"].includes(cmd)) log("发送命令", payload);
   return true;
 }
 
@@ -522,6 +526,9 @@ function handleMessage(data) {
       }
       if (ownAxisTest === test.test_id) ownAxisTest = null;
     }
+    if (torquePress && data.torque?.session_id === torquePress.sessionId && !data.torque.active) {
+      endTorquePress(false);
+    }
     refreshControlGate();
     return;
   }
@@ -536,7 +543,8 @@ function handleMessage(data) {
       ? data.data.message || "控制器未确认停止"
       : data.ms;
     if (isStop) showStopWarning(ok ? "" : reason || "停止请求失败");
-    if (!ok && !isStop && (motionCommands.has(item?.cmd) || runStarts.has(item?.cmd) ||
+    // 步进错误已由请求方和运行记录展示，不重复插入会推移按钮的全局横幅。
+    if (!ok && !isStop && item?.cmd !== "step_move" && (motionCommands.has(item?.cmd) || runStarts.has(item?.cmd) ||
         ["execution_resume","execution_pause","enable_motor","disable_motor","set_teaching"].includes(item?.cmd)))
       window.PiArmWorkspace.warn(reason || "请求被拒绝，请检查运行状态");
     if (["reset_motor", "reboot_motor"].includes(item?.cmd)) {
@@ -558,9 +566,25 @@ function handleMessage(data) {
       return;
     }
     if (item?.cmd === "axis_test_heartbeat") return;
+    if (item?.cmd === "torque_heartbeat") {
+      if (!ok && torquePress && item.press === torquePress) endTorquePress(true);
+      return;
+    }
+    if (item?.cmd === "torque_start") {
+      if (!ok) {
+        if (torquePress === item.press) endTorquePress(false);
+        window.PiArmWorkspace.warn(data.ms || "力矩请求被拒绝");
+      } else if (!torquePress || item.press !== torquePress || document.hidden ||
+                 document.body.dataset.view !== "commissioning") {
+        sendCommand("torque_stop", { session_id: data.data.session_id });
+      } else {
+        torquePress.sessionId = data.data.session_id;
+        torqueHeartbeat();
+      }
+    }
     if (item?.record) {
       item.record.test_id = data.data?.axis_test_id;
-      item.record.status = ok ? "已接受，等待结果" : `拒绝：${data.ms}`;
+      item.record.status = ok ? "已接受，等待结果" : "拒绝 " + data.ms;
       if (ok) ownAxisTest = data.data.axis_test_id;
       renderAxisTestRecords();
     }
@@ -686,18 +710,184 @@ function updateState(state) {
   }
 }
 
-function refreshAxisTests(fresh) {
+function endTorquePress(stop) {
+  const press = torquePress;
+  if (!press) return;
+  torquePress = null;
+  press.button.classList.remove("is-held");
+  if (stop && press.sessionId) sendCommand("torque_stop", { session_id: press.sessionId });
+}
+
+function torqueHeartbeat() {
+  if (!torquePress?.sessionId) return;
+  if (document.hidden || document.body.dataset.view !== "commissioning" ||
+      !torquePress.button.isConnected || torquePress.button.closest("[hidden]") ||
+      connectionState !== "connected" || Date.now() - lastStateAt > 400) {
+    endTorquePress(true);
+    return;
+  }
+  if (![...pending.values()].some(item => item.cmd === "torque_heartbeat")) {
+    sendCommand("torque_heartbeat", { session_id: torquePress.sessionId });
+  }
+}
+
+function refreshTorque(fresh, id, index, testReady) {
+  const info = !lastState?.read_only && lastState?.torque;
+  const panel = document.getElementById("torquePanel");
+  panel.hidden = !info;
+  if (!info) {
+    document.getElementById("testMotorId").disabled = false;
+    if (torquePress) endTorquePress(true);
+    window.PiArmTorqueTrend?.reset();
+    return;
+  }
+  const input = document.getElementById("torqueNm");
+  const factor = info.nm_per_amp[index];
+  const step = info.amps_per_count * factor;
+  const peak = info.peak_nm[index];
+  const rated = info.rated_nm[index];
+  const value = input.valueAsNumber;
+  const valid = step > 0 && value >= step && value <= peak;
+  const active = info.motor_id > 0 || info.joint_active;
+  const locked = Boolean(torquePress || active);
+  const motorOK = testReady && lastState.motor_enabled?.[index] === true;
+  pretensionPanel.refresh(info, testReady, locked);
+  const jointPanel = document.getElementById("jointTorquePanel");
+  jointPanel.hidden = lastState.commissioning;
+  const jointHold = document.getElementById("jointTorqueHold");
+  const fields = [...document.querySelectorAll("#jointTorqueInputs input")];
+  fields.forEach(input => input.disabled = locked);
+  const values = fields.map(input => input.valueAsNumber);
+  const jointReady = testReady && lastState.control_permitted && lastState.all_enabled;
+  jointHold.disabled = jointHold !== torquePress?.button && (locked || !jointReady ||
+    !values.every(Number.isFinite) || !values.some(Boolean));
+  document.getElementById("jointTorqueStatus").textContent = info.joint_active
+    ? "目标电流 (CAN 1–6) · " + info.targets_raw.map(x => (x * info.amps_per_count).toFixed(3)).join(" / ") + " A"
+    : jointReady ? "按住输出，松开或断线时撤力" : "等待六轴使能、静止和位置控制结束";
+  input.max = String(peak);
+  input.min = String(step);
+  input.disabled = locked;
+  document.getElementById("testMotorId").disabled = locked;
+  const name = id <= 3 ? "MG6012E-i36 · 24 V" : "MG6010E-i6";
+  document.getElementById("torqueMotor").textContent =
+    `CAN ${id} · ${name} · 额定 ${rated} N·m · 峰值 ${peak} N·m`;
+  for (const button of panel.querySelectorAll("[data-torque-sign]")) {
+    // Keep the captured pointer's button enabled so pointerup reaches it.
+    button.disabled = button !== torquePress?.button && (locked || !valid || !motorOK);
+  }
+  const raw = active && info.motor_id === id ? info.target_raw :
+    torquePress?.motorId === id ? Math.trunc(torquePress.nm / step) :
+    valid ? Math.trunc(value / step) : null;
+  const measured = fresh && lastState.motor_fresh?.[index] && Number.isFinite(info.iq_raw[index])
+    ? info.iq_raw[index] * info.amps_per_count : null;
+  document.getElementById("torqueCommand").textContent = raw === null ? "—" :
+    `${!locked || (active && info.motor_id !== id) ? "±" : ""}${(raw * info.amps_per_count).toFixed(3)} A`;
+  document.getElementById("torqueFeedback").textContent = measured === null ? "—" : `${measured.toFixed(3)} A`;
+  document.getElementById("torqueEstimate").textContent = measured === null ? "—" :
+    `${(measured * factor).toFixed(3)} N·m`;
+  const hint = document.getElementById("torqueHint");
+  const requested = torquePress?.joint ? 0 : torquePress ? Math.abs(torquePress.nm) : value;
+  hint.classList.toggle("peak", requested > rated && requested <= peak);
+  hint.textContent = !fresh ? "等待新鲜反馈" :
+    info.joint_active || torquePress?.joint ? "关节力矩模式 · 六轴联动" :
+    active ? `CAN ${info.motor_id} · ${info.streaming ? "正在输出" : "等待按住确认"} · 松开停止` :
+    torquePress ? `CAN ${id} · 正在请求 ${torquePress.nm.toFixed(3)} N·m · 松开取消` :
+    !valid ? `请填写 ${(Math.ceil(step * 1000) / 1000).toFixed(3)} 至 ${peak} N·m 的力矩大小` :
+    !motorOK ? "等待电机使能、反馈正常且静止" :
+    value > rated ? "峰值区间 · 单次最多 1 秒，松开可提前停止" :
+    "按住方向按钮持续输出，松开停止";
+  window.PiArmTorqueTrend?.sample(id, lastState.controller_instance_id, lastStateAt, measured, factor);
+}
+
+// Manual torque and saved pretension use the same press, heartbeat and release lifecycle.
+function bindTorqueButton(button, readTarget) {
+  function begin(pointerId) {
+    refreshControlGate();
+    if (button.disabled || !button.isConnected || button.closest("[hidden]") || torquePress || document.hidden ||
+        document.body.dataset.view !== "commissioning") return;
+    const { motorId, nm, joint } = readTarget();
+    if (joint ? !joint.every(Number.isFinite) || !joint.some(Boolean) : !Number.isFinite(nm) || !nm) return;
+    if (!joint) document.getElementById("testMotorId").value = String(motorId);
+    torquePress = { button, pointerId, sessionId: null, motorId, nm, joint };
+    button.classList.add("is-held");
+    if (!sendCommand("torque_start", joint ? { joint_torques_nm: joint } : { motor_id: motorId, torque_nm: nm })) {
+      endTorquePress(false);
+    }
+  }
+  button.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !event.isPrimary || torquePress) return;
+    event.preventDefault();
+    button.setPointerCapture(event.pointerId);
+    begin(event.pointerId);
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    button.addEventListener(name, event => {
+      if (torquePress?.button === button && torquePress.pointerId === event.pointerId) endTorquePress(true);
+    });
+  }
+  button.addEventListener("contextmenu", event => event.preventDefault());
+  button.addEventListener("keydown", event => {
+    if (event.code !== "Space" && event.code !== "Enter") return;
+    event.preventDefault();
+    if (!event.repeat) begin(event.code);
+  });
+  button.addEventListener("keyup", event => {
+    if (torquePress?.button === button && torquePress.pointerId === event.code) endTorquePress(true);
+  });
+  button.addEventListener("blur", () => {
+    if (torquePress?.button === button) endTorquePress(true);
+  });
+}
+
+function bindTorque() {
+  const grid = document.getElementById("jointTorqueInputs");
+  for (let i = 1; i <= 6; i++) {
+    const label = document.createElement("label");
+    label.textContent = "J" + i;
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "any";
+    input.value = "0";
+    input.addEventListener("input", refreshControlGate);
+    label.append(input);
+    grid.append(label);
+  }
+  bindTorqueButton(document.getElementById("jointTorqueHold"), () => ({
+    joint: [...grid.querySelectorAll("input")].map(input => input.valueAsNumber)
+  }));
+  document.getElementById("torqueNm").addEventListener("input", refreshControlGate);
+  for (const button of document.querySelectorAll("[data-torque-sign]")) {
+    bindTorqueButton(button, () => ({
+      motorId: Number(document.getElementById("testMotorId").value),
+      nm: Number(button.dataset.torqueSign) * document.getElementById("torqueNm").valueAsNumber,
+    }));
+  }
+  window.addEventListener("blur", () => endTorquePress(true));
+  window.addEventListener("pagehide", () => endTorquePress(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) endTorquePress(true);
+  });
+  new MutationObserver(() => {
+    if (document.body.dataset.view !== "commissioning") endTorquePress(true);
+  }).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
+  setInterval(torqueHeartbeat, 100);
+}
+
+function refreshAxisTests(fresh, powerBusy) {
   const commissioning = lastState?.commissioning === true;
-  document.getElementById("axisTestPanel").hidden = !commissioning;
+  const panel = document.getElementById("axisTestPanel");
+  panel.hidden = !commissioning && !lastState?.torque;
+  panel.classList.toggle("torque-only", !commissioning);
   document.getElementById("zeroReferencePanel").hidden = !commissioning;
   document.getElementById("normalMotionControls").hidden = commissioning;
   const idle =
-    fresh &&
-    commissioning &&
-    !lastState.axis_test?.active &&
+    fresh && !powerBusy &&
+    (commissioning || lastState?.torque) &&
+    !lastState.axis_test?.active && !lastState.torque?.active &&
+    !torquePress &&
     ownAxisTest === null &&
     ![...pending.values()].some((item) =>
-      ["axis_test", "reset_motor", "reboot_motor", "set_zero_reference"].includes(item.cmd),
+      ["axis_test", "torque_start", "reset_motor", "reboot_motor", "set_zero_reference"].includes(item.cmd),
     );
   const reference = lastState?.mechanical_zero_joints_deg;
   const hasReference = Array.isArray(reference) && reference.length === activeJointNames.length &&
@@ -712,7 +902,9 @@ function refreshAxisTests(fresh) {
   const id = Number(document.getElementById("testMotorId").value);
   const index = lastState?.motor_ids?.indexOf(id) ?? -1;
   const enabled = lastState?.motor_enabled?.[index] === true;
-  const motorOK = idle && lastState.motor_test_permitted && enabled;
+  const motorOK = commissioning && idle && lastState.motor_test_permitted && enabled;
+  refreshTorque(fresh, id, index, idle && lastState.motor_test_permitted && !lastState.read_only &&
+    !queued(stopCommands) && !lastState.motion_stop_pending && !lastState.motion_stop_failed);
   const jointOK = idle && lastState.joint_test_permitted;
   document.querySelectorAll('[data-axis-test="motor"]').forEach((button) => {
     button.disabled = !motorOK;
@@ -744,6 +936,7 @@ function refreshAxisTests(fresh) {
     ? "可按当前模型测试"
     : "关节测试需有效标定、有效反解、全部电机使能且静止；输出/关节限位仍在后端检查";
   document.getElementById("axisTestStatus").textContent =
+    !commissioning && lastState?.torque ? lastState.torque.status :
     `测试 #${lastState?.axis_test?.test_id ?? 0}：${lastState?.axis_test?.status || "尚无测试"}`;
 }
 
@@ -758,12 +951,15 @@ function renderAxisTestRecords() {
           ? formatNumber(value - before, 6)
           : "--";
       });
-      return `#${item.test_id ?? "--"} ${item.request.space} 轴${item.request.axis_id} ${item.request.delta_deg}° / ${item.status}\n协议角变化(°)：${delta?.join(", ") ?? "等待反馈"}\n现场观察：${item.observation || "未填写"}`;
+      const target =
+        `${item.request.space} 轴${item.request.axis_id} ${item.request.delta_deg}°`;
+      return `#${item.test_id ?? "--"} ${target} / ${item.status}\n协议角变化(°)：${delta?.join(", ") ?? "等待反馈"}\n现场观察：${item.observation || "未填写"}`;
     })
     .join("\n\n");
 }
 
 function bindAxisTests() {
+  bindTorque();
   document.getElementById("zeroReferenceConfirmed").addEventListener("change", refreshControlGate);
   document.getElementById("setZeroReference").addEventListener("click", () => {
     if (document.getElementById("setZeroReference").disabled) return;
@@ -825,7 +1021,8 @@ function bindAxisTests() {
   );
   document
     .getElementById("axisTestStop")
-    .addEventListener("click", () => sendCommand("axis_test_stop"));
+    .addEventListener("click", () => sendCommand(
+      torquePress || lastState?.torque?.active || !lastState?.commissioning ? "torque_stop" : "axis_test_stop"));
   document
     .getElementById("saveAxisObservation")
     .addEventListener("click", () => {

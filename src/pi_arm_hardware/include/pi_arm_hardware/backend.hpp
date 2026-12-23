@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -65,6 +66,7 @@ struct HardwareSample
   std::vector<bool> motor_has_error;
   std::vector<bool> motor_in_motion;
   std::vector<bool> motor_fresh;
+  std::vector<std::int32_t> motor_iq_raw;
   std::vector<std::int32_t> motor_error_codes;
   std::vector<double> motor_ages_sec;
   bool calibrated{false};
@@ -89,6 +91,17 @@ struct HardwareSample
   std::string error_message;
   bool motor_test_permitted{false};
   bool joint_test_permitted{false};
+};
+
+struct TorqueFeedback
+{
+  bool active{false}, streaming{false}, joint{false};
+  std::uint32_t session{0}, sequence{0};
+  std::uint64_t cycles{0};
+  std::string status{"idle"};
+  pi_arm_transmission::Vector6 joint_nm{};
+  std::array<std::int32_t, 6> targets_raw{};
+  int motor_id{0}, target_raw{0};
 };
 
 struct ManagementResult
@@ -154,6 +167,17 @@ public:
     double delta_deg, double speed_deg_s);
   ManagementResult stop_axis_test(const std::string & reason, bool hold_position = false);
   bool heartbeat_axis_test(std::uint64_t test_id);
+
+  // The service reserves/releases the bus. Only write_effort consumes joint commands.
+  ManagementResult start_torque(int motor_id, double motor_nm, const std::string & owner);
+  bool heartbeat_motor(std::uint32_t session, const std::string & owner);
+  ManagementResult stop_torque(const std::string & reason, bool wait = true);
+  void write_effort(const pi_arm_transmission::Vector6 & effort, double session, double sequence);
+  bool torque_busy() const {return torque_active_ || torque_stop_pending_ || torque_stop_failed_;}
+  bool joint_torque_active() const {return torque_active_ && torque_group_.size() == 6;}
+  std::uint32_t torque_session() const {return torque_session_;}
+  TorqueFeedback torque_feedback() const;
+  const auto & cable_parameters() const noexcept {return kinematics_.parameters();}
   void update_axis_test(const HardwareSample & sample);
   bool axis_test_active() const {return axis_test_active_;}
   std::uint64_t axis_test_id() const {return axis_test_id_;}
@@ -188,12 +212,28 @@ private:
   std::shared_ptr<const RejectedMotion> rejected_motion_;
   std::atomic_uint64_t stop_hold_epoch_{1U};
   using MotorSnapshot = std::unordered_map<std::uint8_t, pi_arm_can::MotorState>;
-  bool axis_test_raw_ready(bool require_still, MotorSnapshot * feedback = nullptr) const;
-  bool axis_test_active_{false};
-  bool axis_test_stop_failed_{false};
+  bool motor_feedback_ready(bool require_still, MotorSnapshot * feedback = nullptr) const;
+  std::atomic_bool axis_test_active_{false};
+  std::atomic_bool axis_test_stop_failed_{false};
   std::uint64_t axis_test_id_{0};
   std::string axis_test_status_{"idle"};
   std::string axis_test_space_;
+  bool map_joint_torque();
+  std::vector<pi_arm_can::TorqueStream> torque_group_;
+  pi_arm_transmission::Matrix6 inverse_columns_{};
+  pi_arm_transmission::Vector6 joint_target_{};
+  std::chrono::steady_clock::time_point inverse_stamp_{};
+  std::atomic_bool torque_active_{false}, torque_stop_pending_{false}, torque_stop_failed_{false};
+  std::uint32_t torque_session_{0}, torque_sequence_{0};
+  std::uint64_t torque_cycles_{0};
+  std::string torque_status_{"idle"};
+  std::vector<std::uint8_t> torque_ids_;
+  pi_arm_transmission::Vector6 torque_origin_{}, feedback_protocol_deg_{};
+  std::optional<pi_arm_transmission::Vector6> torque_session_origin_;
+  std::chrono::steady_clock::time_point torque_started_{}, torque_deadline_{};
+  bool torque_peak_{false};
+  std::string torque_owner_;
+  bool torque_streaming_{false};
   std::vector<pi_arm_can::PositionCommand> axis_test_commands_;
   std::vector<double> axis_test_origin_protocol_;
   std::vector<double> axis_test_target_protocol_;

@@ -64,7 +64,15 @@ async def main(url, joint=False, watchdog=False):
             assert abs(result["current_joint_angles"][1] - state["current_joint_angles"][1] - 0.05) < 0.005, result
         else:
             assert commanded == {3}, commanded
-        assert any(data[0] == 0x81 for _, data in frames), "must issue protocol STOP"
+        if watchdog:
+            assert "positions held" in result["axis_test"]["status"] and not result["motion_stop_failed"]
+            assert not any(d[0] in (0x81, 0xA1) for _, d in frames)
+            targets = [struct.unpack_from("<i", d, 4)[0] / 100 for i, d in frames
+                       if i == 3 and d[0] == 0xA4 and d[1] == 0]
+            assert len(targets) >= 2 and abs(targets[0] - before[2]) > 1
+            assert abs(targets[-1] - before[2]) < 0.011
+        else:
+            assert any(data[0] == 0x81 for _, data in frames), "must issue protocol STOP"
         if not joint and not watchdog:
             after = result["raw_protocol_positions_deg"]
             assert abs(after[2] - before[2] - 3.6) < 0.011, (before, after)

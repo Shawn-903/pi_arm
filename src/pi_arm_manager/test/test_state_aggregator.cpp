@@ -81,6 +81,16 @@ TEST(StateAggregator, VerifiedReversalsApplyOnlyToSuccessfulHolds)
   EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::READY);
   hardware.moving[1] = true;
   EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::RUNNING);
+  std::array<bool, 6> reversals{};
+  reversals[1] = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true, reversals), RobotState::READY);
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, false, reversals), RobotState::RUNNING);
+  hardware.moving[0] = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true, reversals), RobotState::RUNNING);
+  hardware.moving[0] = false;
+  hardware.motion_stop_pending = true;
+  EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true, reversals), RobotState::DISABLED);
+  hardware.motion_stop_pending = false;
   hardware.moving[1] = false;
   hardware.motor_errors[1] = true;
   EXPECT_EQ(pi_arm_manager::aggregate_state(hardware, task, true), RobotState::FAULT);

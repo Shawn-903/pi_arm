@@ -11,6 +11,34 @@
 namespace
 {
 
+TEST(Protocol, SignedTorqueUsesCanBytesFourAndFive)
+{
+  const auto frame = pi_arm_can::make_torque_command(4U, -10);
+  EXPECT_EQ(frame.id, 0x144U);
+  const std::array<std::uint8_t, 8> expected{0xA1, 0, 0, 0, 0xf6, 0xff, 0, 0};
+  EXPECT_EQ(frame.data, expected);
+  EXPECT_THROW(pi_arm_can::make_torque_command(1, 2049), std::out_of_range);
+  EXPECT_THROW(pi_arm_can::make_torque_command(1, -2049), std::out_of_range);
+}
+
+TEST(TorqueStream, RequiresRecentA1ReplyAndLiveLease)
+{
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::steady_clock::now();
+  pi_arm_can::TorqueStream stream{4, -62, 6.0, 0.0, 1U, now + 400ms, now - 200ms};
+  pi_arm_can::MotorState state;
+  state.angle_valid = state.status1_valid = state.status2_valid = true;
+  state.status1_update = state.status2_update = state.angle_update = now;
+  EXPECT_NE(stream.stop_reason(state, now), nullptr);
+  state.torque_ack_update = now;
+  EXPECT_EQ(stream.stop_reason(state, now), nullptr);
+  state.protocol_angle_deg = -30;
+  EXPECT_NE(stream.stop_reason(state, now), nullptr);
+  state.protocol_angle_deg = 0;
+  stream.deadline = now;
+  EXPECT_NE(stream.stop_reason(state, now), nullptr);
+}
+
 TEST(Protocol, EncodesPositionControlPayloadLittleEndian)
 {
   const auto frame = pi_arm_can::make_position_command(5U, -123.45, 321.0);

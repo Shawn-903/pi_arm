@@ -6,6 +6,7 @@ ROS 2 公共接口定义包。硬件、manager、任务包和网关通过这里�
 
 | 定义 | 内容及常用 Topic |
 | --- | --- |
+| [JointEffort](msg/JointEffort.msg) | `/joint_effort_controller/commands` 上的 J1～J6 关节力矩流，含 ROS 时间戳、会话号、递增序号和六维 N·m 目标 |
 | [HardwareState](msg/HardwareState.msg) | 六轴反馈、原始协议/输出角、标定、诊断、写入许可及示教/停止状态；`/pi_arm/hardware_state` |
 | [RobotState](msg/RobotState.msg) | manager 聚合整机状态、硬件和任务；`/pi_arm/state` |
 | [TaskState](msg/TaskState.msg) | task_id、进度、结果、到位阶段、目标/误差；IDLE=0、RUNNING=1、SUCCEEDED=2、CANCELED=3、FAILED=4 |
@@ -32,6 +33,7 @@ ROS 2 公共接口定义包。硬件、manager、任务包和网关通过这里�
 | [SetMotionArmed](srv/SetMotionArmed.srv) | `/pi_arm/hardware/set_motion_armed`，供控制链内部使用 | 申请或释放运动写入租约、设置输出轴限速；释放时，非零 lease 的 hold 保留到位目标，零 lease 的 hold 停止并保持当前位置 |
 | [SetTeaching](srv/SetTeaching.srv) | `/pi_arm/set_teaching` | 进入拖拽示教或退出并保持当前位置 |
 | [StopMotion](srv/StopMotion.srv) | `/pi_arm/stop_motion` | 取消当前运动并保持当前位置，返回保持确认结果或失败原因 |
+| [TorqueControl](srv/TorqueControl.srv) | `/pi_arm/hardware/torque`，管理[力矩会话](../pi_arm_hardware/README.md#关节力矩控制)。`/pi_arm/commissioning/torque` 仅支持单电机 |
 | [AxisTest](srv/AxisTest.srv) | `/pi_arm/commissioning/axis_test` | 维护模式的 start/heartbeat/stop，步进与速度单位为 °、°/s |
 | [SetZeroReference](srv/SetZeroReference.srv) | `/pi_arm/tasks/set_zero_reference` | 确认实物参考姿态并采集软件零点，参考关节角使用 rad；转调 `/pi_arm/commissioning/set_zero_reference`，调用方式见 [任务包](../pi_arm_tasks/README.md) |
 | [PreviewMotion](srv/PreviewMotion.srv) | `/pi_arm/preview_motion` | 根据 joint/output/ik/lin 请求计算目标和轨迹，供前端预览 |

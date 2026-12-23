@@ -1,6 +1,6 @@
 # pi_arm_websocket
 
-Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久化点位和模型坐标显示。普通运动请求转给 manager，维护请求转给维护节点或任务服务。坐标显示通过 URDF 正运动学（FK）计算；HTML 静态服务由根目录启动脚本另行启动。
+Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久化点位和模型坐标显示。位置运动请求转给 manager，关节力矩进入 ros2_control 控制器，维护请求转给维护节点或任务服务。坐标显示通过 URDF 正运动学（FK）计算；HTML 静态服务由根目录启动脚本另行启动。
 
 ## 文件与节点
 
@@ -20,7 +20,7 @@ Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久�
 
 默认 host `0.0.0.0`、port `8765`、推送周期 `100 ms`、状态超时 `1 s`、请求超时 `5 s`。其他参数包括 `hardware_type`、`read_only`、`commissioning`、`calibration_file`、`points_file`、`frame_model_file`、`joint_names`。
 
-普通模式订阅 `/pi_arm/state` 并使用 manager；只读/commissioning 订阅 `/pi_arm/hardware_state`。只读模式保留状态和点位功能；commissioning 创建维护管理、AxisTest 及软件标零任务的服务客户端，使用独立维护链路。
+普通模式订阅 `/pi_arm/state` 并使用 manager；只读/commissioning 订阅 `/pi_arm/hardware_state`。只读模式保留状态和点位功能；commissioning 创建维护管理、AxisTest、单电机力矩及软件标零任务的服务客户端，使用独立维护链路。
 
 ## 协议
 
@@ -38,9 +38,10 @@ Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久�
 | `movej` / `movejs` / `movel` | 对应 ROS MoveJ / MoveJs / MoveL |
 | `preview_motion` | joint/output/ik/lin 只读预览 |
 | `enable_motor` / `disable_motor` / `reset_motor` / `reboot_motor` | 管理服务；reset 为清错，reboot 为选定电机重启 |
-| `stop_motion` / `motor_stop` | 普通模式取消当前任务并请求保持当前位置；`motor_stop` 同样停止整条任务。commissioning 模式转给 AxisTest 停止服务 |
+| `stop_motion` / `motor_stop` | 力矩输出时请求撤力。位置运动时取消任务并请求保持。维护点动时转给 AxisTest 停止服务 |
 | `set_teaching` | 显式进入/退出实机拖拽示教 |
-| `axis_test` / `axis_test_heartbeat` / `axis_test_stop` | commissioning 专用单轴测试 |
+| `axis_test` / `axis_test_heartbeat` / `axis_test_stop` | 维护模式的电机或关节方向点动 |
+| `torque_start` / `torque_heartbeat` / `torque_stop` | 普通模式支持六轴关节力矩，普通和维护模式均支持单电机恒力矩 |
 | `point_list` / `point_save` / `point_delete` | 点位库读取、存储和删除 |
 
 网页目标使用 °、mm，网关转换为 ROS 动作的 rad、m。RPY 使用固定轴 XYZ，即 `Rz(yaw) Ry(pitch) Rx(roll)`，坐标系为 base_link，控制点为 tool0。返回的预览轨迹 TCP 路径使用 m，渲染时按米制读取。请求字段定义见 `protocol.py` 和 `commands.py`，调用示例可查阅 `test/`。
@@ -48,6 +49,16 @@ Python WebSocket ↔ ROS 2 网关，负责网页命令、状态推送、持久�
 进程入口是 `pi_arm_websocket.gateway:main`。`gateway` 管理连接，调用 `commands` 分发请求、通过 `ros_bridge` 访问 ROS，再由 `state_payload` 将反馈快照转换为网页消息。
 
 运动响应中的 `task_id` 用于跟踪任务，后续 `state` 提供执行进度和终态。目标接受或任务号获取超时时，网关会处理迟到响应，并请求取消已接受的目标。
+
+### 力矩控制
+
+`torque_start` 支持两种参数。普通模式用 `{"joint_torques_nm":[1,2,3,1,1,1]}` 指定 J1～J6 的有符号关节力矩，单位为 N·m。普通和维护模式都可以用 `{"motor_id":4,"torque_nm":-0.5}` 指定单个 CAN ID 和减速器输出轴力矩。只读网关拒绝所有力矩命令。旧的 `axis_test` 力矩参数已移除。
+
+启动成功返回 `session_id`，此时尚未施力。假设编号为 7，按住时从同一连接每 100 ms 发送 `torque_heartbeat`，参数为 `{"session_id":7}`。六轴模式每次心跳向 [ROS 2 力矩控制器](../pi_arm_hardware/README.md#关节力矩控制) 发布带时间戳和递增序号的目标。树莓派按本地控制周期持续换算。单电机模式通过服务续期。松开立即发送带相同编号的 `torque_stop`，断线也会请求停止。
+
+心跳响应表示网关已处理请求。实际输出请检查 `state.torque` 中的 `active`、`streaming`、`sequence`、`cycles` 和 `status`。关节模式另有 `joint_active`、`joint_torques_nm` 和按 `motor_ids` 顺序的 `targets_raw`。输出力矩估算使用 `iq_raw[i] × amps_per_count × nm_per_amp[i]`，实测张力须另行采集。
+
+`state.torque.drums` 按 J1～J6 顺序给出 `joint`、物理 `motor_id` 和 `radii_mm`。J6 的两个半径依次对应 A、B 绳槽。网页[绳索预紧](../../web/README.md#绳索预紧)将预设换算为带符号的 `torque_nm`，复用单电机请求、心跳和停止接口。
 
 ## 点位数据与精度
 

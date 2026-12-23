@@ -245,6 +245,12 @@ void CanDriver::open_socket()
 
 void CanDriver::stop() noexcept
 {
+  std::vector<std::uint8_t> torque_ids;
+  {
+    std::lock_guard<std::mutex> lock(control_tx_mutex_);
+    for (const auto & t : torque_stream_) {torque_ids.push_back(t.motor_id);}
+  }
+  if (!torque_ids.empty()) {stop_motors(torque_ids);}
   stop_requested_.store(true);
   tx_cv_.notify_all();
   if (io_thread_.joinable()) {
@@ -274,6 +280,10 @@ void CanDriver::discard_pending_batches() noexcept
 bool CanDriver::set_mode(const DriverMode requested)
 {
   std::lock_guard<std::mutex> control_lock(control_tx_mutex_);
+  if (requested == DriverMode::MONITORING && !torque_stream_.empty()) {
+    if (motion_stop_status_.load() != MotionStopStatus::PENDING) {return false;}
+    torque_stream_.clear();
+  }
   if (requested == DriverMode::CONTROL &&
     (motion_stop_status_.load() == MotionStopStatus::PENDING ||
     motion_stop_status_.load() == MotionStopStatus::FAILED)) {return false;}
@@ -361,7 +371,7 @@ bool CanDriver::enqueue_position_batch(
   if (motion_stop_status_.load() == MotionStopStatus::PENDING ||
     motion_stop_status_.load() == MotionStopStatus::FAILED) {return false;}
   std::lock_guard<std::mutex> control_lock(control_tx_mutex_);
-  if (mode_.load() != DriverMode::CONTROL || commands.empty()) {
+  if (mode_.load() != DriverMode::CONTROL || !torque_stream_.empty() || commands.empty()) {
     return false;
   }
   TxBatch batch;
@@ -772,6 +782,86 @@ std::vector<CanFrame> CanDriver::make_poll_batch(const std::size_t sequence) con
   return frames;
 }
 
+
+bool CanDriver::start_torque_stream(const std::vector<TorqueStream> & targets)
+{
+  std::lock_guard<std::mutex> lock(control_tx_mutex_);
+  if (!config_.allow_torque || config_.read_only || !torque_stream_.empty() ||
+    targets.empty() || mode_.load() != DriverMode::CONTROL ||
+    motion_stop_status_.load() == MotionStopStatus::PENDING ||
+    motion_stop_status_.load() == MotionStopStatus::FAILED) {return false;}
+  const auto now = TorqueStream::Clock::now();
+  bool seen[256]{};
+  bool nonzero = false;
+  for (const auto & t : targets) {
+    if (seen[t.motor_id] || !validate_motor_id(t.motor_id) ||
+      t.generation != connection_generation_.load() || t.deadline != targets.front().deadline ||
+      t.iq_raw < -2048 || t.iq_raw > 2048 || !std::isfinite(t.ratio) || t.ratio <= 0.0 ||
+      !std::isfinite(t.origin_deg) || t.stop_reason(motor_state(t.motor_id), now)) {return false;}
+    seen[t.motor_id] = true;
+    nonzero |= t.iq_raw != 0;
+  }
+  if (!nonzero) {return false;}
+  discard_pending_control_batches();
+  torque_stop_reason_.clear();
+  torque_stream_ = targets;
+  return true;
+}
+
+bool CanDriver::renew_torque_stream(const std::vector<TorqueStream> & targets)
+{
+  std::lock_guard<std::mutex> lock(control_tx_mutex_);
+  const auto now = TorqueStream::Clock::now();
+  if (targets.empty() || torque_stream_.size() != targets.size() ||
+    mode_.load() != DriverMode::CONTROL || now >= torque_stream_.front().deadline ||
+    now >= targets.front().deadline) {return false;}
+  for (size_t i = 0; i < targets.size(); ++i) {
+    const auto & t = targets[i];
+    const auto & old = torque_stream_[i];
+    if (t.motor_id != old.motor_id || t.generation != old.generation ||
+      t.generation != connection_generation_.load() || t.iq_raw < -2048 ||
+      t.iq_raw > 2048 || t.deadline != targets.front().deadline) {return false;}
+  }
+  // Never reset the travel origin or acknowledgement window on renewal.
+  for (size_t i = 0; i < targets.size(); ++i) {
+    torque_stream_[i].deadline = targets[i].deadline;
+    torque_stream_[i].iq_raw = targets[i].iq_raw;
+  }
+  return true;
+}
+
+std::string CanDriver::torque_stop_reason()
+{
+  std::lock_guard<std::mutex> lock(control_tx_mutex_);
+  return torque_stop_reason_;
+}
+
+void CanDriver::poll_torque() noexcept
+{
+  std::unique_lock<std::mutex> lock(control_tx_mutex_);
+  if (torque_stream_.empty() || motion_stop_status_.load() == MotionStopStatus::PENDING) {return;}
+  const auto now = TorqueStream::Clock::now();
+  const auto generation = torque_stream_.front().generation;
+  const char * reason = nullptr;
+  std::vector<CanFrame> frames;
+  frames.reserve(torque_stream_.size());
+  for (auto & t : torque_stream_) {
+    reason = t.stop_reason(motor_state(t.motor_id), now);
+    if (reason) {break;}
+    if (t.first_write == TorqueStream::Clock::time_point{}) {t.first_write = now;}
+    frames.push_back(make_torque_command(t.motor_id, t.iq_raw));
+  }
+  if (!reason && mode_.load() == DriverMode::CONTROL &&
+    motion_stop_status_.load() != MotionStopStatus::FAILED &&
+    generation == connection_generation_.load() && write_batch(frames, false, generation)) {return;}
+  torque_stop_reason_ = reason ? reason : "CAN control interrupted";
+  std::vector<std::uint8_t> ids;
+  for (const auto & t : torque_stream_) {ids.push_back(t.motor_id);}
+  torque_stream_.clear();
+  lock.unlock();
+  request_motor_stop(ids, true);
+}
+
 void CanDriver::io_loop() noexcept
 {
   auto next_poll = std::chrono::steady_clock::now();
@@ -842,6 +932,8 @@ void CanDriver::io_loop() noexcept
 
     const auto now = std::chrono::steady_clock::now();
     if (now >= next_poll && mode_.load() != DriverMode::EXCLUSIVE_MANAGEMENT) {
+      if (config_.allow_torque) {poll_torque();}
+      if (mode_.load() == DriverMode::FAULT) {continue;}
       if (!write_batch(make_poll_batch(poll_sequence++), false, connection_generation_.load())) {continue;}
       do {
         next_poll += config_.state_poll_interval;
@@ -865,7 +957,7 @@ bool CanDriver::write_batch(
   std::unique_lock<std::mutex> control_lock(control_tx_mutex_, std::defer_lock);
   if (requires_control) {
     control_lock.lock();
-    if (mode_.load() != DriverMode::CONTROL ||
+    if (!torque_stream_.empty() || mode_.load() != DriverMode::CONTROL ||
       motion_stop_status_.load() == MotionStopStatus::PENDING ||
       motion_stop_status_.load() == MotionStopStatus::FAILED) {
       return false;
@@ -969,7 +1061,9 @@ void CanDriver::process_received_frame(const CanFrame & frame)
       state.status1_update = now;
       break;
     case Opcode::READ_STATUS_2:
+    case Opcode::TORQUE_CONTROL:
     case Opcode::POSITION_CONTROL_2:
+      if (opcode == Opcode::TORQUE_CONTROL) {state.torque_ack_update = now;}
       if (opcode == Opcode::POSITION_CONTROL_2) {state.position_ack_update = now;}
       state.temperature_c = static_cast<std::int8_t>(frame.data[1]);
       state.iq_or_power_raw = read_le<std::int16_t>(&frame.data[2]);

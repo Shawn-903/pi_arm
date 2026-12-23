@@ -12,6 +12,14 @@ from vcan_motor_emulator import Motor, response  # noqa: E402
 
 
 class VcanMotorEmulatorTest(unittest.TestCase):
+    def test_signed_torque_persists_until_stop(self):
+        motor = Motor(enabled=True, angle_raw=4321)
+        reply = response(motor, bytes.fromhex("A1 00 00 00 F6 FF 00 00"))
+        self.assertEqual(reply[2:4], b"\xf6\xff")
+        self.assertEqual(response(motor, b"\x9c" + bytes(7))[2:4], reply[2:4])
+        response(motor, b"\x81" + bytes(7))
+        self.assertEqual((motor.iq_raw, motor.angle_raw, motor.enabled), (0, 4321, True))
+
     def test_reboot_has_no_ack_and_leaves_motor_disabled(self):
         motor = Motor(angle_raw=1234, enabled=True, error=8)
         self.assertIsNone(response(motor, bytes([0x07]) + bytes(7)))

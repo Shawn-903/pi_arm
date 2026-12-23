@@ -19,6 +19,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetTeaching.srv"
   "srv/StopMotion.srv"
   "srv/AxisTest.srv"
+  "srv/TorqueControl.srv"
+  "msg/JointEffort.msg"
   "srv/SetZeroReference.srv"
   "srv/PreviewMotion.srv"
   "action/MoveJ.action"

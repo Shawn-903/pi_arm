@@ -6,7 +6,7 @@
     records: "运行记录",
     programs: "在线编程",
     diagnostics: "开发诊断",
-    commissioning: "方向测试",
+    commissioning: "力矩与方向",
   };
   const role = document.getElementById("viewRole");
   const names = [
@@ -32,7 +32,7 @@
     if (document.body.dataset.view !== view) window.scrollTo(0, 0);
     window.PiArmViewer?.setView(view);
     if (
-      ["diagnostics", "commissioning"].includes(view) &&
+      ["diagnostics"].includes(view) &&
       role.value !== "developer"
     ) {
       role.value = "developer";
@@ -57,7 +57,7 @@
       .forEach((el) => (el.hidden = role.value !== "developer"));
     if (
       role.value !== "developer" &&
-      ["diagnostics", "commissioning"].includes(document.body.dataset.view)
+      ["diagnostics"].includes(document.body.dataset.view)
     )
       showView("workbench");
   }
@@ -75,7 +75,50 @@
     .addEventListener("click", () =>
       document.getElementById("commandLog").replaceChildren(),
     );
-  const text = (id, value) => (document.getElementById(id).textContent = value);
+  const text = (id, value) => {
+    const el = document.getElementById(id);
+    if (el.textContent !== value) el.textContent = value;
+  };
+  const manual = document.getElementById("manualNotice");
+  const dismiss = document.getElementById("dismissManual");
+  let dismissedRun, pendingError;
+  function showManual(message = "") {
+    text("manualNotice", message);
+    manual.title = message;
+    manual.hidden = dismiss.hidden = !message;
+  }
+  dismiss.onclick = () => {
+    dismissedRun = lastState?.execution?.run_id;
+    pendingError = null;
+    showManual();
+  };
+  function stepResult(error = "") {
+    pendingError = error ? { message: error, run: lastState?.execution?.run_id } : null;
+    if (error) showManual("步进请求未完成 · " + error);
+    else showManual();
+  }
+  function refreshManual(state, fresh, urgent) {
+    const run = state?.execution;
+    if (!fresh || (pendingError && pendingError.run !== run?.run_id)) pendingError = null;
+    if (!fresh || urgent || run?.stop_unconfirmed) return showManual();
+    if (run?.mode === "manual" && run.run_id && ["FAILED", "INTERRUPTED"].includes(run.status)) {
+      pendingError = null;
+      if (dismissedRun === run.run_id) return showManual();
+      const label = run.name === "有限步进" ? "步进" : "单次运动";
+      const result = run.status === "FAILED" ? "失败" : "中断";
+      return showManual(`上次${label}${result}${run.message ? " · " + run.message : ""}`);
+    }
+    showManual(pendingError ? "步进请求未完成 · " + pendingError.message : "");
+  }
+  function settlingHint(state) {
+    const names = [];
+    state.in_motion?.forEach((moving, i) => { if (moving) names.push("J" + (i + 1)); });
+    state.motor_in_motion?.forEach((moving, i) => {
+      if (moving) names.push("CAN " + (state.motor_ids?.[i] ?? i + 1));
+    });
+    return names.length ? `正在核验停稳，${names.join("、")} 仍有运动反馈。` :
+      "正在核验停稳，等待连续反馈。";
+  }
   const number = (value) => typeof value === "number" && Number.isFinite(value);
   // 仅用于打包姿态的提示，原始反馈和控制器限位保持不变。
   const packingWarningMarginDeg = 0.02;
@@ -124,9 +167,11 @@
       ERROR: "故障",
       ESTOP: "停止锁定",
     };
+    const settling = fresh && state.robot_state === "RUNNING" && state.task?.status !== 1 &&
+      !occupied && !stopping && !launching;
     text(
       "consoleRobotState",
-      fresh
+      settling ? "核验停稳" : fresh
         ? (state.robot_state === "READY" && state.motor_enabled?.length === 6 && state.motor_enabled.every(Boolean)
             ? "就绪 · 已使能" : states[state.robot_state] || state.robot_state || "未知")
         : "等待反馈",
@@ -161,16 +206,20 @@
       hint = "连接机械臂后查看状态；使能并就绪后可发送运动。";
     } else if (!fresh) {
       hint = "状态未更新，已禁止新运动。请检查连接和后端服务。";
-    } else if (state.read_only) {
-      hint = "只读排查模式：可以查看反馈和导出诊断，不能控制运动。";
-    } else if (state.commissioning) {
-      hint = "方向测试模式：请在开发者视图中打开方向测试。";
-    } else if (state.motion_stop_pending || state.execution?.status === "STOPPING") {
-      hint = "正在核验停止，请等待电机反馈。";
     } else if (state.motion_stop_failed || state.execution?.stop_unconfirmed || (!state.kinematics_valid && problem)) {
       hint = stopRecoveryHint(state);
+    } else if (state.motion_stop_pending || state.execution?.status === "STOPPING") {
+      hint = "正在核验停止，请等待电机反馈。";
     } else if (state.hold_error) {
       hint = `保持异常，已禁止下一步。原因为 ${state.hold_error}`;
+    } else if (state.any_error || state.robot_state === "FAULT") {
+      hint = "机械臂报告故障，请查看诊断中的电机状态和故障码。";
+    } else if (state.read_only) {
+      hint = "只读排查模式，可以查看反馈和导出诊断。";
+    } else if (state.commissioning) {
+      hint = "方向测试模式，请打开「力矩与方向」。";
+    } else if (state.torque?.active) {
+      hint = "力矩输出中，松开按钮可撤力。";
     } else if (state.robot_state === "DISABLED" && state.kinematics_valid &&
       state.motor_fresh?.length === 6 && state.motor_fresh.every(Boolean) && state.motor_enabled?.includes(false)) {
       hint = "核对实物姿态后点“使能”，显示“就绪”时可发送新的运动。";
@@ -187,16 +236,20 @@
         (state.execution.phase === "wait" ? "正在等待" : "执行中");
       hint = `${state.execution.name || "当前任务"}${action}，控制权已占用。`;
     } else if (permitted) {
-      hint = "机械臂已就绪。核对目标、速度与工作空间后执行运动。";
+      hint = "机械臂已就绪，可以发送新运动。";
     } else if (state.task?.status === 1) {
       hint = "任务执行中。新的运动请求已锁定，可随时请求停止。";
+    } else if (settling) {
+      hint = settlingHint(state);
+    } else if (state.motor_fresh?.some(value => !value)) {
+      hint = "部分电机的反馈已过期，请查看诊断。";
+    } else if (state.robot_state === "READY" && state.control_permitted) {
+      hint = "请求已提交，等待本次运动结果。";
     } else {
-      hint = "当前不可发送新运动，请检查使能、标定和控制许可。";
+      hint = state.calibrated === false ? "标定无效，请查看诊断。" : "等待控制器允许新运动。";
     }
     text("operatorHint", hint);
-    notice.hidden = !fault && !problem && !state?.teaching_active && !stopping &&
-      (!connected || fresh && (permitted || occupied || launching || state.task?.status === 1) &&
-      !state.read_only && !state.commissioning);
+    refreshManual(state, fresh, fault || stopping || occupied || launching || state?.task?.status === 1);
     window.PiArmWorkspace.arrival(state, fresh);
     text(
       "consoleCalibration",
@@ -293,7 +346,7 @@
       .setAttribute("aria-valuenow", String(progress));
     document.querySelector("#taskProgress>span").style.width = progress + "%";
     document.getElementById("commissioningUnavailable").hidden = Boolean(
-      fresh && state.commissioning,
+      fresh && (state.commissioning || state.torque),
     );
     // 反馈过期或断连时，将实时数值清为占位符。
     if (!fresh) {
@@ -307,5 +360,5 @@
       );
     }
   }
-  window.PiArmConsole = { refresh, showView };
+  window.PiArmConsole = { refresh, showView, stepResult };
 })();

@@ -10,6 +10,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -52,6 +53,7 @@ struct DriverConfig
   std::chrono::milliseconds state_poll_interval{20};
   std::size_t status1_poll_divider{5U};
   std::size_t max_pending_batches{64U};
+  bool allow_torque{false};
 };
 
 struct MotorState
@@ -77,6 +79,7 @@ struct MotorState
   std::chrono::steady_clock::time_point zero_ack_update{};
   std::chrono::steady_clock::time_point stop_ack_update{};
   std::chrono::steady_clock::time_point position_ack_update{};
+  std::chrono::steady_clock::time_point torque_ack_update{};
   std::chrono::steady_clock::time_point last_update{};
 };
 
@@ -85,6 +88,21 @@ struct PositionCommand
   std::uint8_t motor_id;
   double protocol_angle_deg;
   double max_protocol_speed_dps;
+};
+
+// The IO thread owns the repeat cadence and the watchdog, independently of ROS.
+struct TorqueStream
+{
+  using Clock = std::chrono::steady_clock;
+  std::uint8_t motor_id;
+  int iq_raw;
+  double ratio;
+  double origin_deg;
+  std::uint64_t generation;
+  Clock::time_point deadline;
+  Clock::time_point first_write{};
+
+  const char * stop_reason(const MotorState & state, Clock::time_point now) const;
 };
 
 class CanDriver final
@@ -111,6 +129,9 @@ public:
   HoldStatus hold_for_stop(
     const std::vector<PositionCommand> & commands, std::uint64_t generation, std::string & detail);
   bool enqueue_position_batch(const std::vector<PositionCommand> & commands, std::uint64_t generation);
+  bool start_torque_stream(const std::vector<TorqueStream> & targets);
+  bool renew_torque_stream(const std::vector<TorqueStream> & targets);
+  std::string torque_stop_reason();
   // 清空待发位置命令，发送 0x81 释放位置闭环，并等待停止应答。
   bool stop_motors(const std::vector<std::uint8_t> & motor_ids, std::string * detail = nullptr);
   // 提交停止请求，不在此等待应答；控制循环随后用 motion_stop_status() 查询确认。
@@ -141,6 +162,7 @@ private:
   bool enqueue_batch(TxBatch batch, bool high_priority = false);
   std::vector<CanFrame> make_poll_batch(std::size_t poll_sequence) const;
   void io_loop() noexcept;
+  void poll_torque() noexcept;
   void receive_frame(int timeout_ms) noexcept;
   void open_socket();
   void discard_pending_batches() noexcept;
@@ -168,6 +190,8 @@ private:
   std::mutex tx_mutex_;
   // 模式切换与位置帧发送共用此锁；切换到 MONITORING 后清除旧目标并关闭位置发送。
   std::mutex control_tx_mutex_;
+  std::vector<TorqueStream> torque_stream_;
+  std::string torque_stop_reason_;
   std::condition_variable tx_cv_;
   std::deque<TxBatch> tx_queue_;
   std::mutex management_mutex_;

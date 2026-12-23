@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "pi_arm_interfaces/msg/hardware_state.hpp"
@@ -31,7 +32,8 @@ inline bool raw_feedback_healthy(const pi_arm_interfaces::msg::HardwareState & h
 
 inline uint8_t aggregate_state(
   const pi_arm_interfaces::msg::HardwareState & hardware,
-  const pi_arm_interfaces::msg::TaskState & task, bool settled_hold = false)
+  const pi_arm_interfaces::msg::TaskState & task, bool settled_hold = false,
+  const std::array<bool, 6> & verified_reversals = {})
 {
   const auto joint_count = hardware.joint_names.size();
   const bool raw_complete = joint_count > 0 &&
@@ -89,10 +91,14 @@ inline uint8_t aggregate_state(
     }
     return pi_arm_interfaces::msg::RobotState::DISABLED;
   }
-  // 成功到位后的持续观测可以解释电机标志。关节运动和硬件故障始终优先。
+  // 只有本次到位保持窗口核验过的关节，才可解释该轴的运动标志。
+  for (std::size_t i = 0; i < hardware.moving.size(); ++i) {
+    if (hardware.moving[i] && (i >= verified_reversals.size() || !verified_reversals[i])) {
+      return pi_arm_interfaces::msg::RobotState::RUNNING;
+    }
+  }
   const bool verified = settled_hold && task.status == pi_arm_interfaces::msg::TaskState::SUCCEEDED &&
-    task.arrival_state == "reached" &&
-    std::none_of(hardware.moving.begin(), hardware.moving.end(), [](bool moving) {return moving;});
+    task.arrival_state == "reached";
   if (task.status == pi_arm_interfaces::msg::TaskState::RUNNING ||
     (reports_motion(hardware) && !verified)) {
     return pi_arm_interfaces::msg::RobotState::RUNNING;

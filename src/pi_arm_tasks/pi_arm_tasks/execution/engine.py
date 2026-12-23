@@ -10,7 +10,7 @@ import uuid
 
 from pi_arm_websocket.joint_angles import program_archive
 
-from .plan import MOTIONS, number, validate_motion, validate_program
+from .plan import JOINT_STEPS, MOTIONS, joint_command, number, validate_motion, validate_program
 from .store import utc_now, encode
 
 TERMINAL = {"SUCCEEDED", "CANCELED", "FAILED", "INTERRUPTED"}
@@ -351,6 +351,7 @@ class Engine:
             last_motion_task=0,
             previous_capture=None,
             previous_arrival=None,
+            sweep_origin=None,
         )
         run.gate.set()
         self.active = run
@@ -461,7 +462,22 @@ class Engine:
             if run.last_motion_task:
                 await self.wait_stationary(run)
                 await self.checkpoint(run)
-            task_id = await self.adapter.move(step["type"], step["params"], run.token)
+            command = step["type"]
+            if command in JOINT_STEPS:
+                # 此刻上一动作已完成且未暂停。每次进入一条往返指令只取一次起点。
+                origin = None
+                if command == "joint_relative" or (command == "joint_sweep" and step["sweep_step"] == 1):
+                    origin = self.adapter.joint_position_deg(step["params"]["joint_id"])
+                if command == "joint_sweep":
+                    if step["sweep_step"] == 1:
+                        run.sweep_origin = origin
+                    origin = run.sweep_origin
+                step["request_params"] = step["params"].copy()
+                if origin is not None:
+                    step["origin_deg"] = step["request_params"]["origin_deg"] = origin
+                step["params"] = joint_command(step, origin, self.adapter.check_joint_targets)
+                command = "motor_move"
+            task_id = await self.adapter.move(command, step["params"], run.token)
             step["task_id"] = run.doc["task_id"] = task_id
             if run.abort.is_set():
                 await self.adapter.stop()

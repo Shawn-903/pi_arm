@@ -401,6 +401,87 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.store.program_save(dict(name="one", steps=[dict(type="wait", seconds=2)]), 0)
         self.assertEqual(self.store.program_get(first["id"]), first)
 
+    async def test_joint_program_reanchors_relative_but_not_sweep(self):
+        readings = iter([10.0, 12.03, 14.06, 14.09])
+        selected = []
+
+        def measure(axis):
+            selected.append(axis)
+            return next(readings)
+
+        self.adapter.joint_position_deg = measure
+        self.adapter.check_joint_targets = lambda cmd, p: self.assertEqual(cmd, "motor_move")
+        absolute = dict(type="joint_absolute", params=dict(joint_id=2, target_angle=10))
+        relative = dict(type="joint_relative", params=dict(joint_id=2, delta=2))
+        sweep = dict(type="joint_sweep", params=dict(
+            joint_id=2, delta=-2, count=2, cycles=2, dwell_s=0.001, max_speed=3, output_speed_limit=4))
+        doc = dict(name="往返", steps=[absolute, relative, relative, dict(type="repeat", count=2, steps=[sweep])])
+        saved = await self.engine.command("program_save", dict(program=doc))
+        run = await self.engine.command("program_start", dict(id=saved["id"], request_id="sweep"))
+        await until(lambda: not self.engine.active)
+        record = self.store.run_export(run["run_id"])
+        self.assertEqual(record["run"]["status"], "SUCCEEDED")
+        self.assertEqual(selected, [2] * 4)
+        self.assertEqual(run["step_count"], 35)
+        self.assertEqual([m["target_angle"] for m in self.adapter.moves[:3]], [10, 12, 14.03])
+        for iteration, origin in enumerate([14.06, 14.09]):
+            rows = record["steps"][3+iteration*16:19+iteration*16]
+            self.assertEqual([r["type"] for r in rows], ["joint_sweep", "wait"] * 8)
+            for row, k in zip(rows[::2], [1, 2, 1, 0] * 2):
+                self.assertEqual(row["cycle"], iteration + 1)
+                self.assertEqual(row["origin_deg"], origin)
+                self.assertEqual(row["request_params"]["delta"], -2)
+                self.assertEqual(row["params"], dict(joint_id=2, target_angle=origin - 2*k,
+                                                     max_speed=3, output_speed_limit=4))
+        self.assertEqual(record["run"]["snapshot"]["steps"], doc["steps"])
+        self.assertNotIn("origin_deg", self.store.program_get(saved["id"])["steps"][-1]["steps"][0]["params"])
+
+    async def test_sweep_checks_turnaround_before_first_dispatch(self):
+        def check(command, params):
+            if abs(params["target_angle"]) > 60:
+                raise ValueError("J4 目标超限")
+
+        self.adapter.check_joint_targets = check
+        self.adapter.joint_position_deg = lambda joint_id: 57.0
+        step = dict(type="joint_sweep", params=dict(joint_id=4, count=2, delta=2))
+        await self.engine.command("program_start", dict(program=dict(name="limit", steps=[step]),
+                                                        request_id="outside"))
+        await until(lambda: not self.engine.active)
+        self.assertEqual(self.adapter.moves, [])
+        self.assertEqual(self.engine.state()["status"], "FAILED")
+        self.assertIn("J4", self.engine.state()["message"])
+
+    async def test_sweep_stop_prevents_following_moves(self):
+        self.adapter.check_joint_targets = lambda cmd, p: None
+        self.adapter.joint_position_deg = lambda axis: 9.0
+        self.adapter.arrive.clear()
+        step = dict(type="joint_sweep", params=dict(joint_id=3, count=3, delta=2))
+        run = await self.engine.command("program_start", dict(program=dict(name="stop", steps=[step]),
+                                                              request_id="stop-test"))
+        await until(lambda: len(self.adapter.moves) == 1)
+        await self.engine.command("execution_stop", dict(run_id=run["run_id"]))
+        await until(lambda: not self.engine.active)
+        self.assertEqual(len(self.adapter.moves), 1)
+        self.assertEqual(self.engine.state()["status"], "CANCELED")
+
+    def test_sweep_validates_parameters_and_total_cost(self):
+        def expand(**changes):
+            p = dict(joint_id=6, count=1, delta=-2)
+            p.update(changes)
+            return validate_program(dict(name="p", steps=[dict(type="joint_sweep", params=p)]))
+
+        for changes in (dict(joint_id=True), dict(joint_id=7), dict(joint_id=0), dict(count=1.5),
+                        dict(cycles=0), dict(count=True), dict(dwell_s=-1), dict(delta=float("nan")),
+                        dict(delta=0), dict(delta=True), dict(max_speed=21), dict(output_speed_limit=0.15),
+                        dict(count=2501, dwell_s=1), dict(count=10000, cycles=10000), dict(target_angle=0)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                expand(**changes)
+        self.assertEqual(len(expand(count=2500, dwell_s=1)), 10000)
+        self.assertEqual(len(expand(count=1, cycles=2)), 4)
+        with self.assertRaises(ValueError):
+            validate_program(dict(name="x", steps=[dict(type="joint_relative", point_id="A",
+                                                        params=dict(joint_id=1, delta=1))]))
+
     async def test_restart_interrupts_records_and_never_replays(self):
         session = await self.open()
         step = await self.submit(session, command="wait", seconds=5.0)

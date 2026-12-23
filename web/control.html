@@ -7,8 +7,8 @@
     <title>
       Pi Arm · 机械臂示教
     </title>
-    <link href="assets/console.css?v=workbench-20261216a" rel="stylesheet"/>
-    <link href="assets/pendant.css?v=cable-profile-20261217a" rel="stylesheet"/>
+    <link href="assets/console.css?v=effort-rt1-trend1" rel="stylesheet"/>
+    <link href="assets/pendant.css?v=joint-program-1" rel="stylesheet"/>
   </head>
   <body data-role="operator" data-view="workbench">
     <a class="skip-link" href="#viewContent">
@@ -53,11 +53,11 @@
             03
           </span>
         </button>
-        <button class="nav-item" data-developer="" data-view-target="commissioning" hidden="">
+        <button class="nav-item" data-view-target="commissioning">
           <span class="nav-icon">
             ⊙
           </span>
-          方向测试
+          力矩与方向
           <span class="nav-index">
             04
           </span>
@@ -154,9 +154,12 @@
         <span class="notice-icon">
           i
         </span>
-        <span id="operatorHint">
-          连接后查看反馈，使能并就绪后可执行运动。
-        </span>
+        <div class="notice-copy">
+          <span id="operatorHint">连接后查看反馈，使能并就绪后可执行运动。</span>
+          <span id="manualNotice" hidden></span>
+          <span id="pageUpdate" hidden>控制页有更新，空闲时请刷新页面并重新连接。</span>
+        </div>
+        <button class="text-button" id="dismissManual" aria-label="关闭上次单次运动提示" hidden>关闭</button>
         <button class="text-button" id="inspectNotice">
           查看诊断 ↗
         </button>
@@ -1229,7 +1232,7 @@
                     COMMISSIONING
                   </span>
                   <h2>
-                    方向确认与软件标零
+                    关节力矩、绳索预紧与方向测试
                   </h2>
                 </div>
               </div>
@@ -1238,14 +1241,10 @@
                   ⊙
                 </span>
                 <h3>
-                  当前未进入方向测试模式
+                  当前连接不提供力矩控制
                 </h3>
                 <p>
-                  停止正常控制服务后，使用
-                  <code>
-                    --commissioning
-                  </code>
-                  启动独立方向测试服务。连接后此处显示电机和关节点动控件。
+                  普通控制服务支持关节力矩、单电机恒力矩和绳索预紧。方向点动与软件标零需要维护模式。只读连接仅显示反馈。
                 </p>
                 <p>
                   切换界面视图不会更改后端模式或控制权限。
@@ -1274,7 +1273,7 @@
               </fieldset>
               <fieldset hidden="" id="axisTestPanel">
                 <legend>
-                  单轴方向测试
+                  力矩与方向测试
                 </legend>
                 <p>
                   电机测试的“+”表示协议角增加：只按减速比换算输出轴步长，不应用
@@ -1287,8 +1286,7 @@
                   电机测试和关节测试的速度默认值和上限均为 20°/s。
                   电机测试每步默认 5°，最多 5°。各输出轴距本次服务首次测试起点最多
                   ±30°。关节测试单步最多 0.5°，各输出轴单步最多 0.5°、距同一起点最多
-                  ±2°。连接丢失或心跳超过 0.8s 时请求 0x81
-                  停止。此功能不能代替物理急停。
+                  ±2°。位置步进断线或心跳超时后请求保持当前位置。此功能不能代替物理急停。
                 </p>
                 <div class="endpoint-row">
                   <strong>
@@ -1319,6 +1317,93 @@
                 </div>
                 <div id="motorTestReason" role="status">
                 </div>
+                <section class="torque-panel" aria-labelledby="torqueHeading" id="torquePanel" hidden>
+                  <div class="torque-overview">
+                    <div class="torque-controls">
+                      <header>
+                        <strong id="torqueHeading">恒力矩测试</strong>
+                        <span id="torqueMotor"></span>
+                      </header>
+                      <div class="endpoint-row">
+                        <label>输出轴力矩 (N·m)
+                          <input type="number" id="torqueNm" min="0" step="any" value="0.5" inputmode="decimal"/>
+                        </label>
+                        <button type="button" data-torque-sign="-1" disabled>按住 − 输出</button>
+                        <button type="button" data-torque-sign="1" disabled>按住 + 输出</button>
+                      </div>
+                      <div class="torque-values">
+                        <div>目标电流 <strong id="torqueCommand">—</strong></div>
+                        <div>反馈电流 <strong id="torqueFeedback">—</strong></div>
+                        <div>估算输出力矩 <strong id="torqueEstimate">—</strong></div>
+                      </div>
+                      <div id="torqueHint" role="status"></div>
+                      <p>按电机协议方向施力。松开即撤力，承重部件需支撑。超过额定值单次最多 1 秒。输出轴行程达 5° 或速度超过 20°/s 时请求停止。</p>
+                    </div>
+                    <section id="torqueTrend" aria-label="电机反馈随时间变化" hidden>
+                      <div class="trend-tools">
+                        <strong id="trendStatus">等待反馈</strong>
+                        <select id="trendWindow" aria-label="曲线时间范围">
+                          <option value="10">10 秒</option>
+                          <option value="30">30 秒</option>
+                          <option value="60">60 秒</option>
+                        </select>
+                        <button type="button" id="trendFreeze" title="只冻结曲线，实时数值和电机控制不变">冻结曲线</button>
+                      </div>
+                      <div class="trend-label">反馈电流 (A)<span id="trendAmps"></span></div>
+                      <canvas id="trendCurrent" aria-label="反馈电流随时间变化，单位安培"></canvas>
+                      <div class="trend-label">估算输出力矩 (N·m)<span id="trendNm"></span></div>
+                      <canvas id="trendTorque" aria-label="估算输出力矩随时间变化，单位牛米，横轴为相对秒数"></canvas>
+                    </section>
+                  </div>
+                  <section id="jointTorquePanel" hidden>
+                    <strong>关节力矩 · J1–J6（N·m）</strong>
+                    <p>按关节总角输入有符号力矩。六台电机共同切换到电流控制，零分量不保持位置。支撑负载，松开即撤力。</p>
+                    <div class="endpoint-row" id="jointTorqueInputs"></div>
+                    <button id="jointTorqueHold" type="button" disabled>按住输出关节力矩</button>
+                    <div id="jointTorqueStatus" role="status"></div>
+                  </section>
+                  <section id="pretensionPanel" aria-labelledby="pretensionTitle" hidden>
+                    <header>
+                      <strong id="pretensionTitle">绳索预紧</strong>
+                      <span id="pretensionStorage" role="status"></span>
+                    </header>
+                    <p>按电机协议方向设置。填卷筒切向力（N）或输出轴力矩（N·m）。每次按住一行预紧，松开撤力。</p>
+                    <table aria-labelledby="pretensionTitle">
+                      <thead>
+                        <tr>
+                          <th scope="col">关节 / 电机</th>
+                          <th scope="col">预紧方向</th>
+                          <th scope="col">默认预紧值</th>
+                          <th scope="col">卷筒半径 (mm)</th>
+                          <th scope="col">目标力矩 (N·m)</th>
+                          <th scope="col">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="pretensionRows"></tbody>
+                    </table>
+                    <template id="pretensionRow">
+                      <tr>
+                        <th scope="row"><strong></strong> <span></span></th>
+                        <td><select data-field="direction">
+                          <option value="">选方向</option>
+                          <option value="1">＋ 正向</option>
+                          <option value="-1">− 反向</option>
+                        </select></td>
+                        <td><div class="pretension-input">
+                          <input data-field="amount" type="number" step="any" min="0" placeholder="未设置" inputmode="decimal"/>
+                          <select data-field="unit"><option>N</option><option>N·m</option></select>
+                        </div></td>
+                        <td data-label="半径 (mm)"><span data-field="radiusText"></span><select data-field="branch" hidden></select></td>
+                        <td data-label="目标 (N·m)"><span data-field="target"></span></td>
+                        <td><div class="pretension-actions">
+                          <button type="button" data-field="enable" class="text-button" disabled>使能</button>
+                          <button type="button" data-field="hold" class="btn-primary" disabled>按住预紧</button>
+                        </div></td>
+                      </tr>
+                    </template>
+                    <p>力值按卷筒半径换算，实际绳张力需另测。J6 选用受力绳槽的半径。换绳后请重新核对预紧方向。</p>
+                  </section>
+                </section>
                 <div class="endpoint-row">
                   <strong>
                     关节轴
@@ -1346,7 +1431,7 @@
                   低于电机可用最小速度的指令会被拒绝，其余速度向下取整。关节测试会检查耦合电机不同步时的运动范围；接近限位时可缩小步长，具体拒绝原因显示在日志中。
                 </p>
                 <button class="btn-red" id="axisTestStop">
-                  停止当前点动 / 重试停止
+                  停止点动、恒力矩或预紧 / 重试停止
                 </button>
                 <div id="axisTestStatus" role="status">
                   尚无测试
@@ -1426,23 +1511,25 @@
     <script src="assets/cables.js?v=cables-20261217d"></script>
     <script src="assets/viewer.js?v=cables-20261217c">
     </script>
-    <script src="assets/workspace.js?v=cable-profile-20261217a"></script>
-    <script src="assets/console.js?v=workbench-20261216a">
+    <script src="assets/workspace.js?v=step-layout-2"></script>
+    <script src="assets/console.js?v=settled-1">
     </script>
     <script src="assets/diagnostics.js?v=diagnostics-20261217a">
     </script>
-    <script src="assets/control.js?v=speed-20261217a">
+    <script src="assets/pretension.js?v=effort-rt1"></script>
+    <script src="assets/torque-trend.js?v=trend1"></script>
+    <script src="assets/control.js?v=settled-1">
     </script>
-    <script src="assets/interactive.js?v=workbench-20261216a">
+    <script src="assets/interactive.js?v=effort-rt1">
     </script>
-    <script src="assets/history.js?v=workbench-20261216a"></script>
-    <script src="assets/programs.js?v=speed-20261217a">
+    <script src="assets/history.js?v=joint-program-1"></script>
+    <script src="assets/programs.js?v=joint-program-1">
     </script>
-    <script src="assets/repeat.js?v=workbench-20261216a">
+    <script src="assets/repeat.js?v=effort-rt1">
     </script>
-    <script src="assets/teaching.js?v=workbench-20261216a">
+    <script src="assets/teaching.js?v=effort-rt1">
     </script>
-    <script src="assets/pendant.js?v=speed-20261217a">
+    <script src="assets/pendant.js?v=settled-1">
     </script>
   </body>
 </html>

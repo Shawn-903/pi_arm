@@ -19,6 +19,7 @@ class Motor:
     speed_dps: int = 0
     enabled: bool = False
     error: int = 0
+    iq_raw: int = 0
 
 
 def signed_56_le(value: int) -> bytes:
@@ -29,10 +30,17 @@ def response(motor: Motor, request: bytes) -> bytes | None:
     command = request[0]
     if command == 0x92:
         return bytes([command]) + signed_56_le(motor.angle_raw)
-    if command in (0x9C, 0xA4):
+    if command in (0x07, 0x80, 0x81, 0xA4):
+        motor.iq_raw = 0
+    if command in (0x9C, 0xA1, 0xA4):
+        if command == 0xA1:
+            # 固定负载模型。转矩环跟随给定值，输出轴角度保持原值。
+            if not motor.enabled or motor.error:
+                return None
+            motor.iq_raw = int.from_bytes(request[4:6], "little", signed=True)
         if command == 0xA4:
             motor.angle_raw = int.from_bytes(request[4:8], "little", signed=True)
-        return struct.pack("<Bb h h H", command, 25, 0, motor.speed_dps, 0)
+        return struct.pack("<Bb h h H", command, 25, motor.iq_raw, motor.speed_dps, 0)
     if command == 0x9A:
         motor_state = 0x30 if motor.enabled else 0x01
         return struct.pack("<Bb h h BB", command, 25, 2400, 0, motor_state, motor.error)
@@ -63,7 +71,17 @@ def main() -> None:
     parser.add_argument("interface", nargs="?", default="vcan0")
     parser.add_argument("--trace", action="store_true", help="print each received request")
     parser.add_argument("--freeze-motion", action="store_true", help="ACK positions without moving (watchdog tests)")
+    parser.add_argument("--drop-torque-ack", type=int, choices=range(1, 7))
+    parser.add_argument("--effort-deflection", action="store_true",
+                        help="virtual test fixture: deflect CAN 5 by four output degrees once")
     args = parser.parse_args()
+    deflections = 0
+    if args.effort_deflection:
+        import json
+        import subprocess
+        if args.interface != "vcan0" or json.loads(subprocess.check_output(
+                ["ip", "-j", "-d", "link", "show", "vcan0"]))[0]["linkinfo"]["info_kind"] != "vcan":
+            raise RuntimeError("virtual CAN fixture only")
 
     bus = socket.socket(socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
     bus.bind((args.interface,))
@@ -93,11 +111,17 @@ def main() -> None:
                 f"RX motor_id={motor_id} opcode=0x{payload[0]:02X}",
                 flush=True,
             )
+        if args.effort_deflection and motor_id == 5 and payload[0] == 0xA1:
+            deflections += 1
+            if deflections == 6:
+                motors[5].angle_raw = 4 * 6 * 100
         if args.freeze_motion and payload[0] == 0xA4:
             # Freeze the encoder position, but still acknowledge the A4 command.
             reply = bytes([0xA4]) + response(motors[motor_id], bytes([0x9C]) + bytes(7))[1:]
         else:
             reply = response(motors[motor_id], payload)
+        if payload[0] == 0xA1 and args.drop_torque_ack == motor_id:
+            continue
         if reply is not None:
             bus.send(CAN_FRAME.pack(CAN_BASE + motor_id, 8, reply))
 

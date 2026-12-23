@@ -11,6 +11,7 @@ find_package(ament_cmake REQUIRED)
 
 add_library(pi_arm_can SHARED
   src/can_driver.cpp
+  src/torque_stream.cpp
   src/protocol.cpp
 )
 add_library(pi_arm_can::pi_arm_can ALIAS pi_arm_can)

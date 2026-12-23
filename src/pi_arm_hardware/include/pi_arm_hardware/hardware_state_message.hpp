@@ -10,6 +10,12 @@ namespace pi_arm_hardware
 
 struct BackendConfig;
 struct HardwareSample;
+class RealBackend;
+struct TorqueFeedback;
+
+void append_torque_state(
+  pi_arm_interfaces::msg::HardwareState & message, const HardwareSample & sample,
+  const BackendConfig & config, const RealBackend & backend, const TorqueFeedback & torque);
 
 // Shared ROS boundary for the control plugin and the hardware monitor.
 // The monitor adds its live axis-test status after converting the sample.

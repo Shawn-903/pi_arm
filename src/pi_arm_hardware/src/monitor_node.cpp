@@ -1,5 +1,6 @@
 #include "pi_arm_hardware/backend.hpp"
 #include "pi_arm_hardware/hardware_state_message.hpp"
+#include "pi_arm_hardware/torque_service.hpp"
 
 #include "pi_arm_interfaces/msg/hardware_state.hpp"
 #include "pi_arm_interfaces/srv/axis_test.hpp"
@@ -92,6 +93,9 @@ public:
               static_cast<unsigned long long>(response->test_id), result.success, result.message.c_str());
           }
         });
+      torque_service_ = create_service<TorqueControl>("/pi_arm/commissioning/torque",
+        [this](const std::shared_ptr<TorqueControl::Request> req,
+          std::shared_ptr<TorqueControl::Response> rsp) {handle_torque(*backend_, *req, *rsp);});
       using ManageMotor = pi_arm_interfaces::srv::ManageMotor;
       for (const auto & entry : std::vector<std::pair<std::string, pi_arm_can::ManagementOperation>>{
           {"enable_motor", pi_arm_can::ManagementOperation::MOTOR_RUN},
@@ -134,11 +138,13 @@ private:
   {
     HardwareSample sample;
     if (!backend_->read(sample)) {
-      backend_->stop_axis_test("failed: hardware read failed");
+      if (backend_->torque_busy()) {backend_->stop_torque("hardware read failed");}
+      else {backend_->stop_axis_test("failed: hardware read failed");}
       RCLCPP_ERROR_THROTTLE(
         get_logger(), *get_clock(), 2000, "Hardware monitor read failed");
       return;
     }
+    if (config_.commissioning) {backend_->write_effort({}, 0, 0);}
     backend_->update_axis_test(sample);
 
     auto message = make_hardware_state_message(sample, joint_names_, config_, now());
@@ -146,6 +152,9 @@ private:
     message.axis_test_active = backend_->axis_test_active();
     message.axis_test_id = backend_->axis_test_id();
     message.axis_test_status = backend_->axis_test_status();
+    if (config_.commissioning) {
+      append_torque_state(message, sample, config_, *backend_, backend_->torque_feedback());
+    }
     publisher_->publish(std::move(message));
   }
 
@@ -154,6 +163,7 @@ private:
   std::unique_ptr<RealBackend> backend_;
   rclcpp::Publisher<pi_arm_interfaces::msg::HardwareState>::SharedPtr publisher_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::Service<TorqueControl>::SharedPtr torque_service_;
   rclcpp::Service<pi_arm_interfaces::srv::AxisTest>::SharedPtr axis_test_service_;
   rclcpp::Service<pi_arm_interfaces::srv::SetZeroReference>::SharedPtr zero_reference_service_;
   std::vector<rclcpp::Service<pi_arm_interfaces::srv::ManageMotor>::SharedPtr> management_services_;

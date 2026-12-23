@@ -28,7 +28,7 @@ struct SettlingFeedback
     double joint_gain{0.0};
   };
   std::array<Motor, 6> motors{};
-  int moving_joint{0};
+  std::array<bool, 6> moving_joints{};
   double still_speed{0.0};
 };
 
@@ -49,11 +49,13 @@ public:
     reason_ = reason;
     axis_ = axis;
     motor_id_.reset();
+    reversals_.fill(false);
     motion_blocker_.clear();
   }
 
   bool reached() const {return reason_ == nullptr;}
   bool settled() const {return reached() && motion_blocker_.empty();}
+  const std::array<bool, axes> & reversals() const {return reversals_;}
   const std::string & motion_blocker() const {return motion_blocker_;}
   double duration() const {return duration_;}
   bool violated() const {return axis_ >= 0;}
@@ -122,7 +124,10 @@ public:
     // 保留每帧的角度波动，六轴都更新过的快照才计入独立样本数。
     const bool independent = time - last_independent_ > oldest_age;
     if (independent) {last_independent_ = time;}
-    Sample sample{time, oldest_age, independent, feedback.moving_joint, outside, {}, {}, feedback.motors};
+    const auto & flags = feedback.moving_joints;
+    const auto moving = std::find(flags.begin(), flags.end(), true);
+    const int first = moving == flags.end() ? 0 : static_cast<int>(moving - flags.begin()) + 1;
+    Sample sample{time, oldest_age, independent, first, outside, {}, {}, feedback.motors};
     std::copy(errors.begin(), errors.end(), sample.errors.begin());
     std::copy(velocities.begin(), velocities.end(), sample.velocities.begin());
     samples_.push_back(sample);
@@ -132,6 +137,7 @@ public:
     reason_ = "insufficient continuous feedback";
     axis_ = -1;
     motor_id_.reset();
+    reversals_.fill(false);
     motion_blocker_.clear();
     // 保留连续超差的所有帧。最后一次超差退出窗口后，才有完整的到位证据。
     for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) {
@@ -143,9 +149,8 @@ public:
     }
     const bool complete = time - samples_.front().time >= duration_ &&
       std::count_if(samples_.begin(), samples_.end(), [](const Sample & s) {return s.independent;}) >= 4;
-    if (feedback.moving_joint) {
-      motion_blocker_ = "J" + std::to_string(feedback.moving_joint) + " motion flag not clear";
-    }
+    const bool measured = std::all_of(feedback.motors.begin(), feedback.motors.end(),
+      [](const auto & m) {return m.id > 0;});
     // 保持中一旦已有样本证明发生位移，可立即报告，无需等满一个窗口。
     if (!complete && !holding) {return;}
 
@@ -166,6 +171,13 @@ public:
       }
       axis_ = static_cast<int>(i);
       if (joint.span() > max_span_) {reason_ = "position span exceeds limit"; return;}
+      // 单帧标志只有在完整窗口内实测到有界往返时才能解释。六路输出轴仍逐一核验。
+      if (flags[i]) {
+        reversals_[i] = complete && measured && joint.reversing();
+        if (!reversals_[i] && motion_blocker_.empty()) {
+          motion_blocker_ = "J" + std::to_string(i + 1) + " motion flag not clear";
+        }
+      }
       if (!complete) {continue;}
       if (joint.drifting(max_drift_, duration_, time_variance)) {
         reason_ = "position is drifting";
@@ -199,11 +211,21 @@ private:
     double low = std::numeric_limits<double>::infinity(), high = -low;
     double min_speed = std::numeric_limits<double>::infinity(), max_speed = -min_speed;
     double first = 0.0, sum = 0.0, squares = 0.0, covariance = 0.0;
+    double previous = 0.0, travel = 0.0;
+    int direction = 0, turns = 0;
     std::size_t count = 0;
 
     void add(double centered_time, double position, double speed)
     {
-      if (count++ == 0) {first = position;}
+      if (count++ == 0) {first = previous = position;}
+      const double delta = position - previous;
+      if (std::abs(delta) > 1e-12) {
+        const int sign = delta > 0.0 ? 1 : -1;
+        if (direction && direction != sign) {++turns;}
+        direction = sign;
+        travel += std::abs(delta);
+      }
+      previous = position;
       low = std::min(low, position);
       high = std::max(high, position);
       min_speed = std::min(min_speed, speed);
@@ -214,6 +236,8 @@ private:
       covariance += centered_time * dx;
     }
     double span() const {return high - low;}
+    // 至少两次换向且累计行程覆盖两倍跨度，排除单向位移、孤立跳变和恒定标志。
+    bool reversing() const {return turns >= 2 && travel >= 2.0 * span();}
     bool sustained_speed(double limit) const {return min_speed > limit || max_speed < -limit;}
 
     bool drifting(double limit, double duration, double time_variance) const
@@ -258,6 +282,7 @@ private:
 
   double duration_, tolerance_, max_span_, max_drift_;
   std::deque<Sample> samples_;
+  std::array<bool, axes> reversals_{};
   bool restart_{false};
   double last_independent_ = -std::numeric_limits<double>::infinity();
   const char * reason_ = "waiting for fresh feedback";
@@ -310,6 +335,13 @@ public:
     if (window_.violated()) {fail(window_.blocker()); return;}
     // 首次运动前仍以原始标志检查静止。到位后的电机标志只用于诊断。
     std::string blocker = window_.motion_blocker();
+    if (!from_arrival_ && blocker.empty()) {
+      const auto & flags = feedback.moving_joints;
+      const auto moving = std::find(flags.begin(), flags.end(), true);
+      if (moving != flags.end()) {
+        blocker = "J" + std::to_string(moving - flags.begin() + 1) + " motion flag not clear";
+      }
+    }
     if (!from_arrival_ && blocker.empty()) {
       for (const auto & m : feedback.motors) {
         if (m.moving) {blocker = "CAN" + std::to_string(m.id) + " motion flag not clear"; break;}

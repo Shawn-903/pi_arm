@@ -1,0 +1,12 @@
+# start reserves the output. motor_id=0 selects the six-axis JointEffort stream.
+# heartbeat is only for a single motor. stop accepts session_id=0 as a global release.
+string operation
+string owner
+uint32 session_id
+uint8 motor_id
+float64 torque_nm
+---
+bool success
+int32 code
+string message
+uint32 session_id

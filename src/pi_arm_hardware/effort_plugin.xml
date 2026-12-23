@@ -1,0 +1,7 @@
+<library path="pi_arm_effort">
+  <class name="pi_arm_hardware/JointEffortController"
+         type="pi_arm_hardware::JointEffortController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>Six joint torques with session and sequence metadata.</description>
+  </class>
+</library>

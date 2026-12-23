@@ -18,6 +18,7 @@ def generate_launch_description():
     hardware_type = LaunchConfiguration("hardware_type")
     can_interface = LaunchConfiguration("can_interface")
     bitrate = LaunchConfiguration("bitrate")
+    control_rate = LaunchConfiguration("control_rate_hz")
     cable_kinematics_file = LaunchConfiguration("cable_kinematics_file")
     calibration_file = LaunchConfiguration("calibration_file")
     allow_real_control = LaunchConfiguration("allow_real_control")
@@ -46,6 +47,8 @@ def generate_launch_description():
                 can_interface,
                 " bitrate:=",
                 bitrate,
+                " control_rate_hz:=",
+                control_rate,
                 " cable_kinematics_file:=",
                 cable_kinematics_file,
                 IfElseSubstitution(
@@ -129,6 +132,7 @@ def generate_launch_description():
             DeclareLaunchArgument("can_interface", default_value="can0"),
             DeclareLaunchArgument("software_zero_file", default_value=""),
             DeclareLaunchArgument("bitrate", default_value="1000000"),
+            DeclareLaunchArgument("control_rate_hz", default_value="50", choices=["50", "100"]),
             DeclareLaunchArgument(
                 "cable_kinematics_file",
                 default_value="",
@@ -176,7 +180,7 @@ def generate_launch_description():
                 package="controller_manager",
                 executable="ros2_control_node",
                 output="screen",
-                parameters=[controllers_file],
+                parameters=[controllers_file, {"update_rate": ParameterValue(control_rate, value_type=int)}],
                 remappings=[
                     ("robot_description", controller_robot_description_topic)
                 ],
@@ -203,6 +207,15 @@ def generate_launch_description():
                     "--controller-manager-timeout",
                     "60",
                 ],
+                output="screen",
+            ),
+            Node(
+                package="controller_manager",
+                executable="spawner",
+                arguments=["joint_effort_controller", "--controller-manager", "/controller_manager",
+                           "--controller-manager-timeout", "60"],
+                condition=IfCondition(AndSubstitution(EqualsSubstitution(hardware_type, "real"),
+                                                     allow_real_control)),
                 output="screen",
             ),
             move_group,

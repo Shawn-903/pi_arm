@@ -9,6 +9,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(ament_cmake REQUIRED)
 find_package(hardware_interface REQUIRED)
+find_package(controller_interface REQUIRED)
+find_package(realtime_tools REQUIRED)
 find_package(pi_arm_can REQUIRED)
 find_package(pi_arm_interfaces REQUIRED)
 find_package(pi_arm_transmission REQUIRED)
@@ -28,6 +30,7 @@ add_library(pi_arm_hardware SHARED
   src/backend.cpp
   src/mock_backend.cpp
   src/axis_test.cpp
+  src/torque.cpp
   src/hardware_state_message.cpp
   src/pi_arm_system.cpp
 )
@@ -48,6 +51,11 @@ ament_target_dependencies(pi_arm_hardware
 )
 target_link_libraries(pi_arm_hardware yaml-cpp)
 target_compile_options(pi_arm_hardware PRIVATE -Wall -Wextra -Wpedantic)
+
+add_library(pi_arm_effort SHARED src/joint_effort_controller.cpp)
+ament_target_dependencies(pi_arm_effort controller_interface pi_arm_interfaces pluginlib realtime_tools rclcpp)
+pluginlib_export_plugin_description_file(controller_interface effort_plugin.xml)
+install(TARGETS pi_arm_effort LIBRARY DESTINATION lib)
 
 add_executable(pi_arm_hardware_monitor_node src/monitor_node.cpp)
 target_link_libraries(pi_arm_hardware_monitor_node pi_arm_hardware)

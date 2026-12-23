@@ -6,6 +6,39 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
+def check_torque_trend(page, state):
+    """Exercise the numeric readouts and both plots using only synthetic feedback."""
+    torque = dict(motor_id=0, amps_per_count=.002, iq_raw=[50, 0, 0, 0, 0, -137],
+                  nm_per_amp=[6.3]*3 + [.96]*3, peak_nm=[40]*3 + [10]*3,
+                  rated_nm=[25]*3 + [5]*3)
+    feedback = dict(state, torque=torque, controller_instance_id='test')
+    page.evaluate('s=>handleMessage(s)', feedback)
+    page.locator('[data-view-target="commissioning"]').click()
+    page.locator('#testMotorId').select_option('6')
+    page.wait_for_function('document.querySelector("#trendNm").textContent.includes("-0.263")')
+    assert page.locator('#torqueFeedback').inner_text() == '-0.274 A'
+    assert page.locator('#torqueEstimate').inner_text() == '-0.263 N·m'
+    page.locator('#trendWindow').select_option('30')
+    page.locator('#trendFreeze').click()
+    torque['iq_raw'][5] = 250
+    page.evaluate('s=>handleMessage(s)', feedback)
+    assert page.locator('#torqueFeedback').inner_text() == '0.500 A'
+    assert '-0.274' in page.locator('#trendAmps').inner_text()
+    assert '0.500' not in page.locator('#trendAmps').inner_text()
+    page.locator('#trendFreeze').click()
+    page.wait_for_function('document.querySelector("#trendNm").textContent.includes("0.480")')
+    assert '-0.263' in page.locator('#trendNm').inner_text()
+    page.locator('#testMotorId').select_option('1')
+    page.wait_for_function('document.querySelector("#trendNm").textContent.includes("0.630")')
+    assert '-0.263' not in page.locator('#trendNm').inner_text()
+    page.evaluate('s=>handleMessage({...s,motor_fresh:Array(6).fill(false)})', feedback)
+    page.wait_for_function('document.querySelector("#trendStatus").textContent.includes("等待反馈")')
+    assert page.locator('#torqueFeedback').inner_text() == '—'
+    page.evaluate('s=>handleMessage(s)', state)
+    assert page.locator('#torqueTrend').is_hidden()
+    page.locator('[data-view-target="workbench"]').click()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser-path')
@@ -43,6 +76,7 @@ def main():
         assert page.locator('[data-view-target="diagnostics"]').is_hidden()
         page.locator('#connectBtn').click()
         page.wait_for_function('lastState?.robot_state === "READY"')
+        check_torque_trend(page, state)
         model = page.locator('#activeModel')
         assert model.is_hidden()
         real = dict(state, hardware_type='real', controller_instance_id='one',
@@ -81,6 +115,17 @@ def main():
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,view)
                 page.locator('#viewContent').scroll_into_view_if_needed()
                 assert page.locator('#globalStop').is_visible()
+            page.locator('#connectionToggle').click()
+            page.locator('#viewRole').select_option('operator')
+            page.locator('#connectionToggle').click()
+            # 力矩与方向是普通入口。切换为操作员只收起开发诊断。
+            assert page.locator('[data-view-panel="commissioning"]').is_visible()
+            assert page.locator('[data-view-target="commissioning"]').is_visible()
+            assert page.locator('[data-view-target="diagnostics"]').is_hidden()
+            page.locator('#connectionToggle').click()
+            page.locator('#viewRole').select_option('developer')
+            page.locator('#connectionToggle').click()
+            page.locator('[data-view-target="diagnostics"]').click()
             page.locator('#connectionToggle').click()
             page.locator('#viewRole').select_option('operator')
             page.locator('#connectionToggle').click()
@@ -138,7 +183,7 @@ def main():
         assert page.locator('#globalStop').is_disabled()
         assert not errors,errors
         browser.close()
-    print('PASS console navigation, responsive layouts, role views, tabs, stale/fault/read-only gates and software stop routing')
+    print('PASS torque trends, console navigation, responsive layouts, role views, tabs, stale/fault/read-only gates and software stop routing')
 
 
 if __name__=='__main__':

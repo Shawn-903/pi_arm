@@ -2,6 +2,7 @@
 #include "pi_arm_hardware/actuator_coordinates.hpp"
 #include "pi_arm_hardware/calibration.hpp"
 #include "pi_arm_hardware/software_zero.hpp"
+#include "pi_arm_hardware/torque_profile.hpp"
 #include "pi_arm_transmission/config_loader.hpp"
 
 #include <gtest/gtest.h>
@@ -35,6 +36,21 @@ pi_arm_hardware::BackendConfig make_config()
   config.joint_upper_limits_rad.assign(motor_ids.size(), 3.14);
   config.joint_velocity_limits_rad_s.assign(motor_ids.size(), 0.3490658503988659);
   return config;
+}
+
+TEST(TorqueTest, UsesOutputShaftPeakAndRejectsInvalidRequests)
+{
+  for (const auto & motor : make_config().actuators) {
+    const auto profile = pi_arm_hardware::torque_profile(motor.motor_id, motor.protocol_angle_ratio);
+    const int peak_raw = motor.motor_id <= 3 ? 394 : 646;
+    const double peak = motor.motor_id <= 3 ? 40.0 : 10.0;
+    EXPECT_EQ(profile.encode(peak), peak_raw);
+    EXPECT_EQ(profile.encode(-peak), -peak_raw);
+    EXPECT_EQ(profile.encode(peak + 0.001), 0);
+    EXPECT_EQ(profile.encode(std::numeric_limits<double>::quiet_NaN()), 0);
+    EXPECT_EQ(profile.encode(0.001), 0);
+  }
+  EXPECT_EQ(pi_arm_hardware::torque_profile(2, 6.0).encode(1.0), 0);
 }
 
 TEST(ActuatorCoordinates, RoundTripsProtocolAndOutputCoordinates)

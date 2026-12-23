@@ -74,6 +74,16 @@ body[data-health=stale] .state-light { background:#db8a17; }
 #inlineConfirm,.notice.warn { background:#fff6df; color:#9a500d; }
 .notice span,#actionNotice span,#inlineConfirm span { overflow-wrap:anywhere; }
 #stopWarning { font-size:14px; font-weight:650; }
+/* 状态只在预留区域更新。长消息可在本行滚动，不推移示教和停止按钮。 */
+#operatorNotice { height:52px; align-items:center; padding-block:5px; }
+#operatorNotice .notice-copy { flex:1; min-width:0; max-height:100%; overflow:auto; line-height:20px; }
+.notice-copy > span { display:block; }
+#manualNotice, #operatorNotice #dismissManual { color:#a4311e; }
+#operatorNotice:not(.ready) #pageUpdate, #manualNotice:not([hidden]) + #pageUpdate { display:none; }
+#operatorNotice .text-button { flex:none; margin:0; }
+#consoleRobotState { min-width:6.5em; }
+#consoleFreshness { min-width:5em; }
+#operatorNotice .notice-icon { margin:0; }
 .execution-bar { display:flex; align-items:center; gap:14px; padding:10px 16px; background:#fff; border-radius:10px; border:1px solid var(--line); margin:0 0 var(--gap); }
 .execution-bar > div:first-child { display:flex; align-items:center; gap:12px; flex:1; min-width:0; flex-wrap:wrap; }
 .execution-bar > div:last-child { display:flex; flex-wrap:wrap; gap:8px; }
@@ -135,7 +145,7 @@ body[data-health=stale] .state-light { background:#db8a17; }
 .jog-row { display:grid; grid-template-columns:44px minmax(85px,1fr) 42px 42px; align-items:center; gap:9px; min-height:50px; border-bottom:1px solid #eaf0f6; }
 .jog-row .axis-select { font-size:15px; font-weight:650; padding:0; text-align:left; border:0; background:none; }
 .axis-select.selected { color:var(--blue); }
-.jog-value { grid-area:1/2; display:flex; flex-direction:column; align-items:center; gap:4px; position:relative; }
+.jog-value { grid-area:1/2; display:flex; flex-direction:column; align-items:center; justify-content:center; height:48px; gap:3px; position:relative; }
 .jog-value output { font:550 21px/1.1 'Segoe UI',sans-serif; font-variant-numeric:tabular-nums; color:#1c3552; }
 .jog-value output small { font-size:13px; margin-left:3px; color:#5d708a; }
 .limit-gauge { width:78%; height:3px; background:#dfe8f4; border-radius:5px; position:relative; }
@@ -145,10 +155,12 @@ body[data-health=stale] .state-light { background:#db8a17; }
 .jog-row button[data-step-axis] { height:40px; width:42px; padding:0 0 2px; border-radius:9px; font:500 24px/1 'Segoe UI',sans-serif; background:#f6f9ff; color:#155ecd; border-color:#cadbf5; }
 .jog-row button[data-step-axis]:hover:enabled { background:#e2eeff; border-color:#6099eb; }
 .jog-row button[data-step-axis]:active:enabled { color:white; background:var(--blue); }
+/* 连续步进时保留按下反馈，不让通用按钮样式移动点击位置。 */
+.finite-step button:active:enabled { transform:none; }
 .step-quick { display:flex; gap:8px; padding-top:8px; }
 .step-quick select { flex:1; }
 .finite-step .panel-fold { padding:8px 0 0; border:0; margin:0; }
-#stepStatus { margin:6px 0 0; font-size:12px; overflow-wrap:anywhere; }
+#stepStatus { margin:6px 0 0; height:36px; line-height:18px; overflow:auto; font-size:12px; overflow-wrap:anywhere; }
 .teach-model { grid-area:1/1; min-width:0; min-height:0; }
 .robot-viewer { display:flex; flex-direction:column; padding:0; margin:0; overflow:hidden; min-height:0; }
 .robot-viewer .section-heading { display:flex; padding:14px 17px; justify-content:flex-start; margin:0; gap:10px; }
@@ -240,11 +252,16 @@ body.view-expanded[data-view=workbench] .viewer-stage { min-height:48vh; }
 .program-titlebar label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
 #programName { width: 260px; max-width: 100%; font-size: 15px; font-weight: 600; background: transparent; }
 #programStepCount { font-size: 11px; color: var(--muted); }
-.program-studio { display: grid; grid-template-columns: 146px minmax(0,1fr); min-height: 430px; border-top: 1px solid var(--line); }
+.program-studio { display: grid; grid-template-columns: 172px minmax(0,1fr); min-height: 430px; border-top: 1px solid var(--line); }
 .instruction-palette { background: #f7f9fc; border-right: 1px solid var(--line); padding: 16px 10px; }
 .instruction-palette h3 { font-size: 11px; color: #8596aa; font-weight: 500; margin: 0 0 14px; }
 .instruction-palette button { width: 100%; margin-bottom: 8px; text-align: left; font-size: 11px; background: #fff; border-left: 3px solid #62a6f7; }
 .instruction-palette button[data-program-add=repeat], .instruction-palette #programAdd { border-left-color: #d9af53; }
+.instruction-palette button[data-program-add^="joint_"] { border-left-color: #269b89; }
+.joint-program-note { padding:10px 12px; color:var(--muted); background:#f0f8f7; border-radius:7px; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.joint-program-note strong { display:block; color:#116458; margin-bottom:3px; }
+.sweep-offsets { color:#154944; font:600 13px/1.7 ui-monospace,Consolas,monospace; margin:3px 0; }
+#programStatus { overflow-wrap:anywhere; }
 .instruction-palette p { font-size: 10px; margin-top: 12px; }
 #programSteps { display: grid; grid-template-columns: minmax(210px,1fr) minmax(280px,1fr); min-width: 0; }
 .program-outline { padding: 14px; background: #fafcff; background-image: radial-gradient(#dbe4ef .7px,transparent .7px); background-size: 12px 12px; max-height: 620px; overflow: auto; }
@@ -481,6 +498,11 @@ body.view-expanded[data-view=workbench] .viewer-stage { min-height:48vh; }
   .role-picker { font-size:12px; }
   .role-picker select { min-height:30px; }
   .notice,#actionNotice,#inlineConfirm { font-size:12px; padding:6px 9px; gap:6px; max-height:25vh; overflow:auto; }
+  #operatorNotice { height:68px; }
+  #operatorNotice .notice-copy { line-height:18px; }
+  #operatorNotice .notice-icon { display:none; }
+  #operatorNotice .text-button { padding-inline:3px; }
+  #consoleRobotState, #consoleFreshness { min-width:0; }
   .execution-bar { padding:8px; gap:8px; }
   .execution-bar>div:first-child { flex-basis:100%; }
   .execution-bar progress { width:100%; }

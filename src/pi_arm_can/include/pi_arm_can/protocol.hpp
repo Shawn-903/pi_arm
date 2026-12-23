@@ -23,6 +23,7 @@ enum class Opcode : std::uint8_t
   READ_STATUS_1 = 0x9A,
   CLEAR_ERROR_FLAGS = 0x9B,
   READ_STATUS_2 = 0x9C,
+  TORQUE_CONTROL = 0xA1,
   POSITION_CONTROL_2 = 0xA4,
 };
 
@@ -33,6 +34,7 @@ struct CanFrame
 };
 
 CanFrame make_request(std::uint8_t motor_id, Opcode opcode);
+CanFrame make_torque_command(std::uint8_t motor_id, int iq_raw);
 CanFrame make_position_command(
   std::uint8_t motor_id, double protocol_angle_deg, double max_protocol_speed_dps);
 

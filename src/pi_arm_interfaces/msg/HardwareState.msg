@@ -49,5 +49,25 @@ bool joint_test_permitted
 bool axis_test_active
 uint64 axis_test_id
 string axis_test_status
+# Torque commands follow motor_ids. Joint targets follow J1..J6.
+bool torque_active
+uint32 torque_session_id
+uint32 torque_sequence
+uint64 torque_cycles
+string torque_status
+bool joint_torque_active
+float64[6] joint_torques_nm
+int32[] torque_targets_raw
+int32 torque_motor_id
+int32 torque_target_iq_raw
+bool torque_streaming
+int32[] motor_iq_raw
+float64[] motor_nm_per_amp
+float64[] motor_rated_nm
+float64[] motor_peak_nm
+float64 motor_amps_per_count
+# Loaded cable geometry in fixed physical order CAN1..5, CAN6 branch A, CAN6 branch B.
+float64[7] cable_drum_radii_mm
+bool swap_wrist_channels
 float64[] protocol_angle_ratios
 int32[] motor_directions

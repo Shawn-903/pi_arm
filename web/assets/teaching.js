@@ -349,7 +349,7 @@
       !state?.base_frames?.valid ||
       !state?.calibrated ||
       state?.task?.status === 1 ||
-      state?.axis_test?.active ||
+      state?.axis_test?.active || state?.torque?.active ||
       state?.motion_stop_pending ||
       state?.motion_stop_failed ||
       state?.motor_in_motion?.length !== 6 ||

@@ -37,6 +37,7 @@ class WebSocketGateway:
         self.bridge = bridge
         self.commands = CommandGateway(bridge)
         self.clients: set[Any] = set()
+        self._state_writers: dict[Any, asyncio.Task] = {}
         self.counter = count(1)
 
     async def run(self) -> None:
@@ -66,14 +67,19 @@ class WebSocketGateway:
             f"WebSocket 客户端接入: {peer} (连接数={len(self.clients)})"
         )
         owned_test = None
+        owned_torque = None
         connection_id = uuid.uuid4().hex
         pending = set()
         async def reply_to(raw):
-            nonlocal owned_test
+            nonlocal owned_test, owned_torque
             reply = await self.commands.handle(raw, connection_id)
             data = json.loads(reply)
             if data['code'] == 0 and data['data'].get('cmd') == 'axis_test':
                 owned_test = data['data']['axis_test_id']
+            if data['code'] == 0 and data['data'].get('cmd') == 'torque_start':
+                owned_torque = data['data']['session_id']
+            if data['code'] == 0 and data['data'].get('cmd') == 'torque_stop':
+                owned_torque = None
             await websocket.send(reply)
         def replied(task):
             pending.discard(task)
@@ -98,6 +104,10 @@ class WebSocketGateway:
         except Exception as exc:
             self.bridge.get_logger().error(f"WebSocket 客户端异常: {peer} error={exc}")
         finally:
+            self.clients.discard(websocket)
+            writer = self._state_writers.pop(websocket, None)
+            if writer is not None:
+                writer.cancel()
             if getattr(self.bridge, 'connect_execution', False) and not self.bridge.read_only and not self.bridge.commissioning:
                 try:
                     await self.bridge.execution('connection_lost', {}, connection_id)
@@ -105,13 +115,17 @@ class WebSocketGateway:
                     self.bridge.get_logger().warning(f'会话断线通知失败: {exc}')
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+            if owned_torque is not None:
+                try:
+                    await self.commands.stop_torque(owned_torque)
+                except Exception as exc:
+                    self.bridge.get_logger().warning(f"Disconnect torque stop: {exc}")
             if owned_test is not None:
                 try:
                     request = AxisTest.Request(operation="stop", test_id=owned_test)
                     await self.bridge.call_service("axis_test", request)
                 except Exception as exc:
                     self.bridge.get_logger().warning(f"Disconnect stop request: {exc}")
-            self.clients.discard(websocket)
             self.bridge.get_logger().info(
                 f"WebSocket 客户端离开: {peer} (连接数={len(self.clients)})"
             )
@@ -121,15 +135,24 @@ class WebSocketGateway:
             await asyncio.sleep(self.bridge.push_interval)
             if not self.clients:
                 continue
-            payload = self._state_message()
-            dead = []
-            for client in tuple(self.clients):
-                try:
-                    await client.send(payload)
-                except ConnectionClosed:
-                    dead.append(client)
-            for client in dead:
-                self.clients.discard(client)
+            self._publish_state(self._state_message())
+
+    def _publish_state(self, payload: str) -> None:
+        # Only one state send per client. Skip intermediate snapshots for a
+        # slow reader without blocking other clients or changing command replies.
+        for client in self.clients:
+            if client not in self._state_writers:
+                self._state_writers[client] = asyncio.create_task(self._send_state(client, payload))
+
+    async def _send_state(self, client: Any, payload: str) -> None:
+        try:
+            await client.send(payload)
+        except ConnectionClosed:
+            self.clients.discard(client)
+        except Exception as exc:
+            self.bridge.get_logger().warning(f"状态推送失败 {self._peer(client)}: {exc}")
+        finally:
+            self._state_writers.pop(client, None)
 
     def _state_message(self) -> str:
         state = self.bridge.state_snapshot()

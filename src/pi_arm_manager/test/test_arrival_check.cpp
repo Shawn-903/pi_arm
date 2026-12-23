@@ -121,7 +121,7 @@ TEST_F(Arrival, HoldFiltersFlagPulsesAndLatchesDisplacementBetweenPublications)
   for (int i = 1; i <= 8; ++i) {
     q[5] = i % 2 ? 0.005 : -0.005;
     velocities[5] = i % 2 ? 0.4 : -0.4;
-    feedback.moving_joint = i < 5 ? 6 : 0;
+    feedback.moving_joints[5] = i < 5;
     hold.update(0.5 + i * 0.0625, 0, names, q, velocities, feedback);
   }
   ASSERT_TRUE(hold.error().empty()) << hold.error();
@@ -141,7 +141,7 @@ TEST_F(Arrival, HoldDetectsDriftSustainedFlagsAndLostFeedback)
     std::vector<double> q(6);
     q[0] = 0.004 * i;
     drift.update(i * 0.125, 0, names, q, velocities, {});
-    feedback.moving_joint = 2;
+    feedback.moving_joints[1] = true;
     flags.update(i * 0.125, 0, names, errors, velocities, feedback);
   }
   EXPECT_EQ(drift.error(), "J1 position is drifting");
@@ -204,9 +204,66 @@ TEST_F(Arrival, MotorFlagsAloneDoNotBlockArrivalButFirstSessionStillChecksRawMot
   }
   EXPECT_TRUE(window.settled());
   EXPECT_FALSE(initial.error().empty());
-  feedback.moving_joint = 3;
+  feedback.moving_joints[2] = true;
   window.update(0.625, 0, errors, velocities, false, feedback);
   EXPECT_EQ(window.blocker(), "J3 motion flag not clear");
+}
+
+TEST_F(Arrival, ReachedHoldSurvivesBoundedJ3ReversalsButNotAnUnexplainedSecondAxis)
+{
+  const std::vector<std::string> names{"1", "2", "3", "4", "5", "6"};
+  const std::vector<double> target(6);
+  constexpr double gain = 32.5 / 51.75;
+  feedback.still_speed = 0.01;
+  for (int i = 0; i < 6; ++i) {feedback.motors[i] = {i + 1, false, 0., 0., 1.};}
+  // 合成现场观测范围，交替出现关节标志，电机标志持续置位。
+  const double jitter[] = {-0.00901, 0.01768, -0.00251, 0.009, -0.008, 0.012};
+  auto sample_axis = [&](int i) {
+      errors[2] = -jitter[i % 6];
+      velocities[2] = i % 2 ? 1.08159 : -1.09903;
+      feedback.motors[2] = {3, true, -errors[2] / gain, velocities[2] / gain, gain};
+      feedback.moving_joints[2] = i % 5 != 0;
+    };
+  for (int i = 0; i <= 25; ++i) {
+    sample_axis(i);
+    window.update(i * .02, .015, errors, velocities, false, feedback);
+    EXPECT_EQ(window.settled(), i == 25);
+  }
+  pi_arm_manager::SessionHold hold(window, names, target);
+  for (int i = 26; i < 416; ++i) {
+    sample_axis(i);
+    auto q = target;
+    q[2] = -errors[2];
+    hold.update(i * .02, .015, names, q, velocities, feedback, i < 225);
+    ASSERT_TRUE(hold.settled()) << i << hold.window().blocker();
+    EXPECT_EQ(hold.window().reversals()[2], feedback.moving_joints[2]);
+  }
+  feedback.moving_joints[3] = true;
+  hold.update(8.32, .015, names, target, velocities, feedback);
+  EXPECT_FALSE(hold.settled());
+  EXPECT_EQ(hold.window().blocker(), "J4 motion flag not clear");
+}
+
+TEST_F(Arrival, JointFlagNeedsReversalsAndValidMotorEvidence)
+{
+  for (int scenario = 0; scenario < 7; ++scenario) {
+    window.reset();
+    for (int k = 0; k < 6; ++k) {feedback.motors[k] = {k + 1, false, 0., 0., 1.};}
+    feedback.moving_joints[2] = true;
+    for (int i = 0; i <= 25; ++i) {
+      errors[2] = i % 2 ? .012 : -.012;
+      velocities[2] = i % 2 ? .5 : -.5;
+      if (scenario == 0) {errors[2] = .0009 * i;}
+      if (scenario == 1) {errors[2] = i == 11 ? .01 : 0.;}
+      if (scenario == 2) {errors[2] *= 2.;}
+      if (scenario == 3) {velocities[2] = .5;}
+      if (scenario == 4) {feedback.motors[2].position = i * .002;}
+      if (scenario == 5) {feedback.motors[2].id = 0;}
+      if (scenario == 6) {feedback.motors[2].speed = .1;}
+      window.update(.02 * i, .01, errors, velocities, false, feedback);
+    }
+    EXPECT_FALSE(window.settled()) << scenario;
+  }
 }
 
 TEST_F(Arrival, MeasuredMotorMotionOrInvalidDataBlocksEvenWithClearFlags)
@@ -244,7 +301,7 @@ TEST_F(Arrival, IdleKeepsVerifiedWindowButRequiresFreshSettlingAfterDisplacement
     idle.update(i * .0625, 0., names, errors, velocities, feedback, true);
     EXPECT_EQ(idle.settled(), i < 12 || i > 20) << i;
   }
-  feedback.moving_joint = 3;
+  feedback.moving_joints[2] = true;
   idle.update(31 * .0625, 0., names, errors, velocities, feedback, true);
   EXPECT_FALSE(idle.settled());
   idle.update(3., 0., names, errors, velocities, feedback, true);

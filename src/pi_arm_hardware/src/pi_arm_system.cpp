@@ -96,17 +96,15 @@ std::string string_parameter_or(
 }
 
 bool has_exact_interfaces(
-  const std::vector<hardware_interface::InterfaceInfo> & interfaces)
+  const std::vector<hardware_interface::InterfaceInfo> & interfaces, bool effort = false)
 {
-  if (interfaces.size() != 2U) {
-    return false;
-  }
-  std::unordered_set<std::string> names;
-  for (const auto & interface : interfaces) {
-    names.insert(interface.name);
-  }
-  return names == std::unordered_set<std::string>{
+  std::unordered_set<std::string> required{
     hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY};
+  if (effort) {required.insert(hardware_interface::HW_IF_EFFORT);}
+  for (const auto & interface : interfaces) {
+    if (!required.erase(interface.name)) {return false;}
+  }
+  return required.empty();
 }
 
 }  // namespace
@@ -134,16 +132,29 @@ hardware_interface::CallbackReturn PiArmSystem::on_init(
       throw std::invalid_argument("pi_arm_hardware requires exactly six active joints");
     }
     joint_names_.clear();
+    export_effort_ = !info_.gpios.empty();
+    if (export_effort_) {
+      const auto & gpio = info_.gpios.front();
+      const auto & fields = gpio.command_interfaces;
+      if (info_.gpios.size() != 1 || gpio.name != "effort_stream" || !gpio.state_interfaces.empty() ||
+        fields.size() != 2 || fields[0].name != "session" || fields[1].name != "sequence")
+      {
+        throw std::invalid_argument("expected effort_stream/session and effort_stream/sequence");
+      }
+    }
     for (const auto & joint : info_.joints) {
-      if (!has_exact_interfaces(joint.command_interfaces) ||
+      if (!has_exact_interfaces(joint.command_interfaces, export_effort_) ||
         !has_exact_interfaces(joint.state_interfaces))
       {
         throw std::invalid_argument(
-                "every active joint requires position and velocity command/state interfaces");
+                "invalid position, velocity or effort interface declaration");
       }
       joint_names_.push_back(joint.name);
     }
     parse_configuration();
+    if (backend_name_ == "real" && backend_config_.allow_real_control && !export_effort_) {
+      throw std::invalid_argument("writable hardware requires six effort interfaces and stream metadata");
+    }
 
     const std::size_t joint_count = joint_names_.size();
     state_positions_.assign(joint_count, 0.0);
@@ -199,12 +210,11 @@ void PiArmSystem::parse_configuration()
     parameter_or<double>(parameters, "moving_speed_threshold_rad_s", 0.00017453292519943296);
   backend_config_.state_stale_timeout_sec =
     parameter_or<double>(parameters, "state_stale_timeout_sec", 1.0);
-  state_publish_rate_hz_ = parameter_or<double>(parameters, "state_publish_rate_hz", 10.0);
   node_name_ = string_parameter_or(parameters, "service_node_name", node_name_);
 
   if (backend_config_.poll_interval.count() <= 0 || backend_config_.status1_poll_divider == 0U ||
     backend_config_.moving_speed_threshold_rad_s < 0.0 ||
-    backend_config_.state_stale_timeout_sec <= 0.0 || state_publish_rate_hz_ <= 0.0)
+    backend_config_.state_stale_timeout_sec <= 0.0)
   {
     throw std::invalid_argument("timing and speed hardware parameters are outside valid ranges");
   }
@@ -267,6 +277,13 @@ std::vector<hardware_interface::CommandInterface> PiArmSystem::export_command_in
       joint_names_[index], hardware_interface::HW_IF_POSITION, &command_positions_[index]);
     interfaces.emplace_back(
       joint_names_[index], hardware_interface::HW_IF_VELOCITY, &command_velocities_[index]);
+    if (export_effort_) {
+      interfaces.emplace_back(joint_names_[index], hardware_interface::HW_IF_EFFORT, &command_efforts_[index]);
+    }
+  }
+  if (export_effort_) {
+    interfaces.emplace_back("effort_stream", "session", &effort_session_);
+    interfaces.emplace_back("effort_stream", "sequence", &effort_sequence_);
   }
   return interfaces;
 }
@@ -317,6 +334,8 @@ hardware_interface::CallbackReturn PiArmSystem::on_activate(const rclcpp_lifecyc
   try {
     backend_->activate();
     command_positions_ = state_positions_;
+    command_efforts_ = {};
+    effort_session_ = effort_sequence_ = 0;
     // 激活时以反馈位置和零速度初始化命令接口，作为控制器接管前的静止目标。
     command_velocities_.assign(joint_names_.size(), 0.0);
     {
@@ -366,13 +385,26 @@ hardware_interface::return_type PiArmSystem::read(
     std::lock_guard<std::mutex> sample_lock(sample_mutex_);
     latest_sample_ = std::move(sample);
     latest_sample_stamp_ = sample_stamp;
+    sample_pending_ = true;
   }
+  sample_ready_.notify_one();
   return hardware_interface::return_type::OK;
 }
 
 hardware_interface::return_type PiArmSystem::write(
   const rclcpp::Time &, const rclcpp::Duration &)
 {
+  if (torque_service_) {
+    auto & real = static_cast<RealBackend &>(*backend_);
+    if (real.torque_busy()) {
+      // Never wait for management RPCs or a STOP acknowledgement in the control loop.
+      std::unique_lock<std::mutex> guard(service_mutex_, std::try_to_lock);
+      if (guard.owns_lock()) {
+        real.write_effort(command_efforts_, effort_session_, effort_sequence_);
+      }
+      return hardware_interface::return_type::OK;
+    }
+  }
   return backend_->write(command_positions_, command_velocities_) ?
          hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
 }
@@ -382,6 +414,7 @@ void PiArmSystem::start_auxiliary_node()
   if (node_) {
     return;
   }
+  published_torque_ = {};
   node_ = std::make_unique<rclcpp::Node>(node_name_);
   state_publisher_ = node_->create_publisher<pi_arm_interfaces::msg::HardwareState>(
     "/pi_arm/hardware_state", rclcpp::SensorDataQoS());
@@ -397,6 +430,16 @@ void PiArmSystem::start_auxiliary_node()
     "/pi_arm/hardware/reset_motor", pi_arm_can::ManagementOperation::CLEAR_ERROR_FLAGS);
   create_management_service(
     "/pi_arm/hardware/reboot_motor", pi_arm_can::ManagementOperation::MOTOR_REBOOT);
+  if (backend_config_.allow_real_control && !backend_config_.read_only) {
+    if (auto * real = dynamic_cast<RealBackend *>(backend_.get())) {
+      torque_service_ = node_->create_service<TorqueControl>("/pi_arm/hardware/torque",
+        [this, real](const std::shared_ptr<TorqueControl::Request> req,
+          std::shared_ptr<TorqueControl::Response> rsp) {
+          std::lock_guard<std::mutex> guard(service_mutex_);
+          handle_torque(*real, *req, *rsp);
+        });
+    }
+  }
   teaching_service_ = node_->create_service<pi_arm_interfaces::srv::SetTeaching>(
     "/pi_arm/hardware/set_teaching",
     [this](const std::shared_ptr<pi_arm_interfaces::srv::SetTeaching::Request> request,
@@ -439,11 +482,27 @@ void PiArmSystem::start_auxiliary_node()
           static_cast<unsigned long long>(request->lease_id), response->message.c_str());
       }
     });
-  // 硬件服务等待 CAN 应答期间，仍可发布控制循环采集的带时间戳反馈。
-  state_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-  state_timer_ = node_->create_wall_timer(
-    std::chrono::duration<double>(1.0 / state_publish_rate_hz_),
-    [this]() {publish_hardware_state();}, state_group_);
+  // read() 只通知，不等待 DDS。发布滞后时取最新快照，避免积压旧帧。
+  stop_publisher_ = false;
+  sample_pending_ = false;
+  publisher_thread_ = std::thread([this]() {
+    while (rclcpp::ok()) {
+      std::unique_lock<std::mutex> lock(sample_mutex_);
+      sample_ready_.wait_for(lock, std::chrono::milliseconds(100),
+        [this]() {return stop_publisher_ || sample_pending_;});
+      if (stop_publisher_) {return;}
+      // 停用后仍发布断连状态，运行时不重复发布旧时间戳。
+      if (!sample_pending_ && hardware_active_.load()) {continue;}
+      lock.unlock();
+      try {
+        publish_hardware_state();
+      } catch (const std::exception & error) {
+        if (!rclcpp::ok()) {return;}
+        RCLCPP_ERROR_THROTTLE(
+          node_->get_logger(), *node_->get_clock(), 1000, "State publication failed: %s", error.what());
+      }
+    }
+  });
   executor_ = std::make_unique<rclcpp::executors::MultiThreadedExecutor>(rclcpp::ExecutorOptions(), 2);
   executor_->add_node(node_->get_node_base_interface());
   executor_thread_ = std::thread([this]() {executor_->spin();});
@@ -451,6 +510,12 @@ void PiArmSystem::start_auxiliary_node()
 
 void PiArmSystem::stop_auxiliary_node() noexcept
 {
+  {
+    std::lock_guard<std::mutex> lock(sample_mutex_);
+    stop_publisher_ = true;
+  }
+  sample_ready_.notify_one();
+  if (publisher_thread_.joinable()) {publisher_thread_.join();}
   if (executor_) {
     executor_->cancel();
   }
@@ -458,10 +523,9 @@ void PiArmSystem::stop_auxiliary_node() noexcept
     executor_thread_.join();
   }
   management_services_.clear();
+  torque_service_.reset();
   teaching_service_.reset();
   motion_arm_service_.reset();
-  state_timer_.reset();
-  state_group_.reset();
   state_publisher_.reset();
   prediction_publisher_.reset();
   if (executor_ && node_) {
@@ -508,6 +572,7 @@ void PiArmSystem::publish_hardware_state()
     std::lock_guard<std::mutex> lock(sample_mutex_);
     sample = latest_sample_;
     stamp = latest_sample_stamp_;
+    sample_pending_ = false;
   }
   if (!hardware_active_.load()) {
     // 停用后缓存失去实时性，发布时标为断连并清除新鲜度和运动标志。
@@ -519,6 +584,15 @@ void PiArmSystem::publish_hardware_state()
     sample.connected = false;
   }
   auto message = make_hardware_state_message(sample, joint_names_, backend_config_, stamp);
+  if (torque_service_) {
+    auto & real = static_cast<RealBackend &>(*backend_);
+    {
+      // Waiting for a management/hold ACK must never block encoder telemetry.
+      std::unique_lock<std::mutex> guard(service_mutex_, std::try_to_lock);
+      if (guard.owns_lock()) {published_torque_ = real.torque_feedback();}
+    }
+    append_torque_state(message, sample, backend_config_, real, published_torque_);
+  }
   if (prediction_publisher_ && sample.connected && sample.calibrated && sample.kinematics_valid &&
     sample.fresh.size() == 6 && std::all_of(sample.fresh.begin(), sample.fresh.end(),
       [](bool fresh) {return fresh;}))

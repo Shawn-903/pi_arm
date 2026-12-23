@@ -2,6 +2,27 @@
 
 本目录放可重复运行的维护与回归工具。整体启动操作见 [根 README](../README.md)，网页功能见 [web](../web/README.md)。命令默认从仓库根目录执行。
 
+## 六电机运行力矩采集
+
+树莓派加载工作区后，使用正在运行的普通可写 CAN 后端及其 ROS 域。采集进程只订阅 `/pi_arm/hardware_state`，不申请控制权、不使能、不发送运动或力矩命令。旧接口、只读监测和 mock 没有完整 Iq。保持原有实验安全措施。虚拟 CAN 只能验证软件。
+
+```bash
+source install/setup.bash
+mkdir -p ~/.local/share/pi_arm/torque
+file="$HOME/.local/share/pi_arm/torque/$(date +%Y%m%d-%H%M%S).csv"
+python3 scripts/torque_log.py record "$file" --seconds 60
+python3 scripts/torque_log.py analyze "$file" --start 5 --end 15
+```
+
+省略时长则持续到 Ctrl+C。首帧起计，已有文件拒绝覆盖，5 秒没有新硬件时间戳则报错退出。CSV 可复制到 Windows，用 Python 3 离线分析。按实验分别保存负载、姿态、预紧档、控制频率和版本。原始记录按[备份与恢复](../README.md#备份与恢复)保存。
+
+- 每行一个硬件快照。stamp_ns 是控制器读取时的 ROS 时间，elapsed_s 相对首帧，gap_ms 为相邻快照间隔。重复时间戳跳过，时间倒退终止。CAN 依次收发，六路并非同时物理采样。age_ms 为各电机角度、状态 1 和状态 2 的最大年龄。跟踪仪配对另需时钟对齐。
+- j1 至 j6 对应关节角和速度（°、°/s），J3 至 J5 为复合总角。can1 至 can6 依物理 ID 记录协议编码器角、使能、反馈 Iq 原始码与安培值、力矩系数和估算减速器输出轴力矩。符号沿协议方向。CAN4 / CAN5 与 J4 / J5 的对应关系取决于绳路配置。
+- quality 为 ok 才纳入统计。失联、运动学无效、反馈过期、故障、未全部使能或数值异常的原始帧保留并标记。无有效帧返回非零。分析给出均值、总体标准差、绝对值最大采样点的有符号力矩与时刻，长间隔仅提示可能漏采。静态和正反向匀速区间请分别选取，避开启停、切换和加减速段。
+- j2_delta_n = |CAN2 估算输出力矩| × 1000 / 卷筒半径(mm)。该值为理想等半径条件下的等效张力差，含摩擦和惯性影响，不能直接确定任何单边张力、锁后预紧或允许载荷。采样峰值也不能保证捕获瞬时峰值。
+
+离线回归使用 `python3 scripts/test_torque_log.py`。控制频率设置见[启动说明](../src/pi_arm_bringup/README.md#控制与采集频率)。
+
 ## 工具索引
 
 | 工具 | 作用与影响 |
@@ -180,7 +201,7 @@ sudo ip link delete vcan_motion
 | [test_normal_motion_vcan.py](test_normal_motion_vcan.py) | 普通 real Backend 绑定 vcan0、模拟器、匹配的虚拟标定，等 JTC active；默认 WS 8766 |
 | [test_web_axis.py](test_web_axis.py) | commissioning vcan0、HTTP 8001/WS 8766；`--stall` 配合 `--freeze-motion` |
 
-`test_web_axis.py` 核验电机测试速度默认 20°/s，以及请求和导出记录中的实际速度。普通场景检查到达目标后的 0x81 停止确认；`--stall` 场景检查持续心跳、操作员停止保持和断线停止保持。
+`test_web_axis.py` 核验电机测试速度默认 20°/s，以及请求和导出记录中的实际速度。普通场景检查到达目标后的 0x81 停止确认，还检查 CAN 3 和 CAN 4 两种减速比的恒力矩测试、反馈电流、松手撤力和超限拒绝。`--stall` 场景检查持续心跳、操作员停止保持和断线停止保持。
 
 两个场景分别启动干净的 commissioning 服务和模拟器，再运行下面对应的命令。普通场景使用默认模拟器，停滞场景使用 `vcan_motor_emulator.py vcan0 --freeze-motion`；冻结运动只阻止编码器位置跟随目标，仍返回正确的 A4 应答。
 
@@ -205,3 +226,12 @@ python3 scripts/test_web_software_zero.py
 ## 维护规范
 
 脚本说明应列明接口、端口、ROS 域、依赖和写入的数据。自动运动回归使用 mock 或虚拟 CAN；生成记录放在临时目录或指定导出路径。验证记录注明离线、mock、vcan 或现场环境及对应结果。
+
+### 普通模式六轴力矩回归
+
+仅使用独立的虚拟设备 `vcan0`，零位标定、固定负载模拟器和普通 ROS 后端。启动测试服务和运行脚本前设置 `ROS_DOMAIN_ID=85` 和 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`，隔离其他控制器。网页端口 8001，WebSocket 端口 8766。测试进程需加载同一份 Jazzy 工作区。
+
+- `python3 scripts/test_effort_controller_vcan.py` 直接调用 ROS 服务并发布六维目标，覆盖正反切换、位置互斥、旧会话、过期及重复目标、非法值、控制器停用与重新激活。
+- `python3 scripts/test_joint_torque_vcan.py` 验证网关、六帧顺序、电流码、超时、断线和停止。随后用 `python3 scripts/test_web_axis.py --normal` 检查网页按住和松开。
+- 重启虚拟环境并给模拟器增加 `--effort-deflection`，运行 `python3 scripts/test_effort_controller_vcan.py --deflection`。只发布一帧，检查编码器变化能否单独引起 CAN5 目标变化。
+- 另一次从初始状态启动，给模拟器增加 `--drop-torque-ack 4`。运行 `python3 scripts/test_joint_torque_vcan.py --missing` 检查单轴应答缺失时整组停止。

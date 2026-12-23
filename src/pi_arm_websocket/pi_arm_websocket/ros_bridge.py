@@ -11,8 +11,8 @@ from typing import Any
 
 from ament_index_python.packages import get_package_share_directory
 from pi_arm_interfaces.action import DirectMove, MoveJ, MoveJs, MoveL
-from pi_arm_interfaces.msg import HardwareState, RobotState, TaskState, ExecutionState
-from pi_arm_interfaces.srv import AxisTest, ManageMotor, StopMotion, PreviewMotion, SetTeaching, SetZeroReference, ControlSession, ExecutionCommand
+from pi_arm_interfaces.msg import JointEffort, HardwareState, RobotState, TaskState, ExecutionState
+from pi_arm_interfaces.srv import AxisTest, TorqueControl, ManageMotor, StopMotion, PreviewMotion, SetTeaching, SetZeroReference, ControlSession, ExecutionCommand
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -105,6 +105,9 @@ class RosBridge(Node):
             "direct": ActionClient(self, DirectMove, "/pi_arm/direct_move"),
         }
         if not self.read_only and not self.commissioning:
+            if self.hardware_type == "real":
+                self.service_clients["torque"] = self.create_client(TorqueControl, "/pi_arm/hardware/torque")
+                self.effort_pub = self.create_publisher(JointEffort, "/joint_effort_controller/commands", 1)
             self.service_clients['control_session'] = self.create_client(ControlSession, '/pi_arm/control_session')
             if connect_execution:
                 self.service_clients['execution'] = self.create_client(ExecutionCommand, '/pi_arm/execution/command')
@@ -121,6 +124,7 @@ class RosBridge(Node):
                 for name in ("enable_motor", "disable_motor", "reset_motor", "reboot_motor")
             }
             self.service_clients["axis_test"] = self.create_client(AxisTest, "/pi_arm/commissioning/axis_test")
+            self.service_clients["torque"] = self.create_client(TorqueControl, "/pi_arm/commissioning/torque")
             self.service_clients["set_zero_reference"] = self.create_client(
                 SetZeroReference, "/pi_arm/tasks/set_zero_reference")
 
@@ -164,7 +168,8 @@ class RosBridge(Node):
 
     async def call_service(self, command: str, request: Any) -> Any:
         client = self.service_clients[command]
-        quiet = command in ('execution', 'control_session')
+        quiet = command in ('execution', 'control_session') or (
+            command in ('axis_test', 'torque') and request.operation == 'heartbeat')
         if not quiet:
             self.get_logger().info(f"调用服务 {command}")
         available = await asyncio.to_thread(client.wait_for_service, self.timeout)

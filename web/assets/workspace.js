@@ -89,6 +89,26 @@
   };
   const deg = x => Math.abs(x) < 0.005 ? '0.00' : x.toFixed(2);
   let previous, taskKey, began, duration;
+  // 长期开着的标签页不会自动采用新脚本。仅检查静态页面，不自动刷新或重连。
+  let checkingPage = false;
+  async function checkPageVersion() {
+    const hint = $('pageUpdate');
+    if (!hint || checkingPage || !hint.hidden || document.hidden || !/^https?:$/.test(location.protocol)) return;
+    checkingPage = true;
+    try {
+      const response = await fetch(location.pathname, {cache:'no-store', mode:'same-origin'});
+      if (!response.ok) return;
+      const html = await response.text();
+      if (!html.includes('id="operatorNotice"')) return;
+      const assets = document.querySelectorAll('script[src^="assets/"],link[rel="stylesheet"][href^="assets/"]');
+      hint.hidden = [...assets].every(el => html.includes('"' + (el.getAttribute('src') || el.getAttribute('href')) + '"'));
+    } catch {
+      // 静态文件服务器暂不可达时，继续显示当前控制器的状态。
+    } finally {
+      checkingPage = false;
+    }
+  }
+  document.addEventListener('visibilitychange', checkPageVersion);
   function refreshModel(state, fresh) {
     const model = $('activeModel');
     model.hidden = !fresh || state?.hardware_type !== 'real' || state.hardware_connected === false;
@@ -113,7 +133,10 @@
     const connecting = gate.connectionState === 'connecting';
     if (previous !== gate.connectionState) {
       settings(!online);
-      if (online) warn('');
+      if (online) {
+        warn('');
+        checkPageVersion();
+      }
       previous = gate.connectionState;
     }
     refreshModel(state, gate.fresh);

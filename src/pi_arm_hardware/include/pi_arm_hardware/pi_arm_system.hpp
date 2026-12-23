@@ -6,12 +6,14 @@
 #include <hardware_interface/types/hardware_component_interface_params.hpp>
 #include <pi_arm_interfaces/msg/hardware_state.hpp>
 #include <pi_arm_interfaces/srv/manage_motor.hpp>
+#include "pi_arm_hardware/torque_service.hpp"
 #include <pi_arm_interfaces/srv/set_motion_armed.hpp>
 #include <pi_arm_interfaces/srv/set_teaching.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -70,25 +72,32 @@ private:
   std::vector<double> state_velocities_;
   std::vector<double> command_positions_;
   std::vector<double> command_velocities_;
+  pi_arm_transmission::Vector6 command_efforts_{};
+  double effort_session_{0.0}, effort_sequence_{0.0};
+  bool export_effort_{false};
   HardwareSample latest_sample_;
+  // Only the publisher thread owns this copy.
+  TorqueFeedback published_torque_;
   builtin_interfaces::msg::Time latest_sample_stamp_;
   std::mutex sample_mutex_;
   // 生命周期变更在此等待正在执行的管理/保持服务完成。
-  // 此锁用于服务与生命周期回调；控制循环通过快照锁和后端同步机制共享数据。
+  // 力矩输出和状态发布仅尝试获取此锁，不等待管理服务的 CAN 应答。
   std::mutex service_mutex_;
   std::atomic_bool hardware_active_{false};
 
-  double state_publish_rate_hz_{10.0};
+  std::condition_variable sample_ready_;
+  bool sample_pending_{false};
+  bool stop_publisher_{false};
+  std::thread publisher_thread_;
   std::string node_name_{"pi_arm_hardware_services"};
   std::unique_ptr<rclcpp::Node> node_;
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread executor_thread_;
   rclcpp::Publisher<pi_arm_interfaces::msg::HardwareState>::SharedPtr state_publisher_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr prediction_publisher_;
-  rclcpp::CallbackGroup::SharedPtr state_group_;
-  rclcpp::TimerBase::SharedPtr state_timer_;
   std::vector<rclcpp::Service<ManageMotor>::SharedPtr> management_services_;
   rclcpp::Service<SetMotionArmed>::SharedPtr motion_arm_service_;
+  rclcpp::Service<TorqueControl>::SharedPtr torque_service_;
 };
 
 }  // namespace pi_arm_hardware

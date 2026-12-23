@@ -46,14 +46,18 @@
     <div class="program-studio">
         <aside class="instruction-palette" aria-label="添加指令"><h3>指令</h3>
           <button data-program-add="move">＋ 关节直接运动</button><button data-program-add="movej">＋ MoveJ</button>
-          <button data-program-add="movel">＋ MoveL</button><button id="programAdd">＋ 等待</button>
+          <button data-program-add="movel">＋ MoveL</button>
+          <button data-program-add="joint_relative">＋ 关节相对运动</button>
+          <button data-program-add="joint_absolute">＋ 单关节绝对运动</button>
+          <button data-program-add="joint_sweep">＋ 等间距往返</button>
+          <button id="programAdd">＋ 等待</button>
           <button data-program-add="repeat">＋ 有限循环</button><p>点击添加指令，再选择步骤编辑参数。</p>
         </aside>
         <div id="programSteps"><div id="programOutline" class="program-outline" aria-label="程序步骤"></div>
           <section id="programInspector" class="program-inspector" aria-label="步骤参数"></section></div>
       </div>
       <div class="program-runbar"><button class="btn-primary" id="programStart">▶ 启动程序</button><button id="programValidate">校验程序</button>
-        <p>启动时固定本次步骤与目标；页面断开后继续执行。</p></div>
+        <p>相对运动和往返在执行到该步时取起点。网页断开后程序继续执行。</p></div>
       <p id="programStatus" role="status">从左侧添加指令，或打开已保存的程序。</p>
     </div>`;
   document.querySelector('[data-view-panel="points"]').after(panel);
@@ -79,6 +83,9 @@
     move: '关节直接运动',
     movej: 'MoveJ 关节运动',
     movel: 'MoveL 直线运动',
+    joint_relative: '关节相对运动',
+    joint_absolute: '单关节绝对运动',
+    joint_sweep: '等间距往返',
     wait: '等待',
     repeat: '有限循环'
   };
@@ -94,7 +101,9 @@
     INTERRUPTED: '已中断'
   };
 
+  let validatedDraft = '';
   function message(text, error = false) {
+    validatedDraft = '';
     $('programStatus').textContent = text;
     $('programStatus').className = error ? 'status-error' : '';
   }
@@ -102,7 +111,8 @@
   function field(title, value, change, {
     min = null,
     max = null,
-    step = 'any'
+    step = 'any',
+    nonzero = false
   } = {}) {
     const label = document.createElement('label');
     label.textContent = title;
@@ -113,6 +123,7 @@
     if (min !== null) input.min = min;
     if (max !== null) input.max = max;
     const validate = () => {
+      input.setCustomValidity(nonzero && input.valueAsNumber === 0 ? '步长不能为零' : '');
       const valid = input.value.trim() && input.checkValidity();
       input.setAttribute('aria-invalid', valid ? 'false' : 'true');
     };
@@ -132,7 +143,15 @@
     output_speed_limit: 20,
     linear_vel: 200
   };
-  const newRow = type => type === 'wait' ? {
+  const jointTypes = new Set(['joint_relative','joint_absolute','joint_sweep']);
+  const newRow = type => jointTypes.has(type) ? {
+    type,
+    params: {
+      joint_id: 1, max_speed: 2, output_speed_limit: speedLimits.output_speed_limit,
+      ...(type === 'joint_absolute' ? {target_angle: null} : {delta: 2}),
+      ...(type === 'joint_sweep' ? {count: 5, cycles: 1, dwell_s: 1} : {})
+    }
+  } : type === 'wait' ? {
     type,
     seconds: 1
   } : type === 'repeat' ? {
@@ -245,9 +264,25 @@
     return null;
   }
 
+  const degrees = value => Number.isFinite(value) ? Number(value.toFixed(6)) + '°' : '—';
+  const signed = angle => (angle > 0 ? '+' : '') + degrees(angle);
+
+  function stepWidth(row) {
+    if (row.type === 'repeat') return row.count * row.steps.reduce((n, child) => n + stepWidth(child), 0);
+    if (row.type !== 'joint_sweep') return 1;
+    const {count, cycles = 1, dwell_s = 0} = row.params;
+    return 2 * count * cycles * (dwell_s > 0 ? 2 : 1);
+  }
+
   function summary(row) {
     if (row.type === 'wait') return `${row.seconds} 秒`;
     if (row.type === 'repeat') return `${row.count} 次 · ${row.steps.length} 个子步骤`;
+    if (jointTypes.has(row.type)) {
+      const p = row.params;
+      const value = row.type === 'joint_absolute' ? degrees(p.target_angle) : signed(p.delta);
+      const end = row.type === 'joint_sweep' ? ` × ${p.count} 步 · ${p.cycles ?? 1} 轮` : '';
+      return `J${p.joint_id} · ${value}${end} · ${p.max_speed ?? 2}°/s`;
+    }
     if (row.point_id) return points.find(p => p.id === row.point_id)?.name || '已引用点位';
     return (row.params?.targets || row.params?.target || []).map(n => Number.isFinite(n) ? Number(n.toFixed(
       2)) : '—').join(' / ');
@@ -255,6 +290,7 @@
 
   function renderOutline() {
     saveUndo();
+    if (validatedDraft && validatedDraft !== JSON.stringify(program)) message('程序已变化，请重新校验目标');
     if (!chosen.has(selectedRow)) chosen.clear();
     const outline = $('programOutline');
     outline.replaceChildren();
@@ -332,6 +368,66 @@
     }
   }
 
+  function jointFields(box, row) {
+    const p = row.params;
+    const sweep = row.type === 'joint_sweep', absolute = row.type === 'joint_absolute';
+    const grid = document.createElement('div');
+    grid.className = 'program-values';
+    const selector = document.createElement('label');
+    selector.textContent = '关节';
+    const joint = document.createElement('select');
+    joint.setAttribute('aria-label', '运动关节');
+    for (let i=1; i<=6; i++) joint.add(new Option('J' + i, String(i)));
+    joint.value = String(p.joint_id);
+    joint.onchange = () => {
+      p.joint_id = Number(joint.value);
+      renderOutline();
+      preview();
+    };
+    selector.append(joint);
+    grid.append(selector);
+    const add = (name, key, fallback, options) => grid.append(field(name, p[key] ?? fallback,
+      value => { p[key] = value; preview(); }, options));
+    if (absolute) add('目标角度 (°)', 'target_angle', '');
+    else add(sweep ? '有符号步长 (°)' : '角度增量 (°)', 'delta', '', {nonzero:true});
+    if (sweep) {
+      add('单程步数', 'count', '', {min:1, max:5000, step:1});
+      add('往返轮数', 'cycles', 1, {min:1, max:5000, step:1});
+      add('每步停留 (s)', 'dwell_s', 0, {min:0});
+    }
+    add('关节速度 (°/s)', 'max_speed', 2, {min:0.001, max:20});
+    add('输出轴限速 (°/s)', 'output_speed_limit', 20, {min:1/6, max:20});
+    const note = document.createElement('div');
+    note.className = 'joint-program-note';
+    function preview() {
+      const limits = state?.model?.joints?.[p.joint_id - 1]?.limits_deg;
+      const bounds = limits?.length === 2 ? ' · 范围 ' + limits.map(degrees).join(' ～ ') : '';
+      const heading = document.createElement('strong');
+      heading.textContent = 'J' + p.joint_id + ([3,4,5].includes(p.joint_id) ? ' · 复合关节总角' : '') + bounds;
+      note.replaceChildren(heading);
+      if (sweep) {
+        const width = stepWidth(row);
+        if (!Number.isInteger(p.count) || !Number.isInteger(p.cycles ?? 1) || !Number.isFinite(p.delta) ||
+            !p.delta || p.count < 1 || (p.cycles ?? 1) < 1 || width > 10000) {
+          note.append('请填写非零步长和正整数步数、轮数。含停留最多 10000 步。');
+          return;
+        }
+        const strip = document.createElement('div');
+        strip.className = 'sweep-offsets';
+        const offsets = p.count <= 5 ? Array.from({length:p.count+1}, (_, i) => i) : [0, 1, null, p.count-1, p.count];
+        strip.textContent = offsets.concat(offsets.slice(0,-1).reverse())
+          .map(i => i === null ? '…' : signed(i * p.delta)).join(' → ');
+        note.append('每轮相对起点的偏移', strip,
+          `进入该指令时取一次起点，所有轮次共用。共 ${2*p.count*(p.cycles ?? 1)} 次运动，含停留 ${width} 步。`);
+      } else {
+        note.append(absolute ? '按关节坐标定位。输入 0° 将该关节移至零位角度。' :
+          '每次执行都从该关节的最新到位反馈增加或减去所填角度。负数表示反向。');
+      }
+    }
+    preview();
+    box.append(grid, note);
+  }
+
   function renderInspector() {
     const box = $('programInspector');
     box.replaceChildren();
@@ -374,7 +470,9 @@
       render();
     }));
     box.append(title, select, tools);
-    if (row.type === 'repeat') {
+    if (jointTypes.has(row.type)) {
+      jointFields(box, row);
+    } else if (row.type === 'repeat') {
       box.append(field('循环次数', row.count, n => row.count = n, {
         min: 1,
         max: 10000,
@@ -467,6 +565,17 @@
           if (child) return child;
         } else if (row.type === 'wait') {
           if (!Number.isFinite(row.seconds) || row.seconds < 0) return row;
+        } else if (jointTypes.has(row.type)) {
+          const p = row.params;
+          const speed = p.max_speed ?? 2, output = p.output_speed_limit ?? 20;
+          if (!Number.isInteger(p.joint_id) || p.joint_id < 1 || p.joint_id > 6 ||
+              !Number.isFinite(speed) || speed <= 0 || speed > 20 ||
+              !Number.isFinite(output) || output < 1/6 || output > 20) return row;
+          if (row.type === 'joint_absolute' ? !Number.isFinite(p.target_angle) :
+              !Number.isFinite(p.delta) || p.delta === 0) return row;
+          if (row.type === 'joint_sweep' && (!Number.isInteger(p.count) || p.count < 1 ||
+              !Number.isInteger(p.cycles ?? 1) || (p.cycles ?? 1) < 1 ||
+              !Number.isFinite(p.dwell_s ?? 0) || (p.dwell_s ?? 0) < 0)) return row;
         } else {
           const params = row.params || {};
           const target = params.targets || params.target;
@@ -496,6 +605,8 @@
       $('programOutline').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
       throw Error('请检查当前步骤的目标与参数');
     }
+    if (program.steps.reduce((sum, row) => sum + stepWidth(row), 0) > 10000)
+      throw Error('含循环、往返和停留，程序展开后最多 10000 步');
     program.name = $('programName').value.trim();
     if (!program.name) {
       $('programName').focus();
@@ -600,10 +711,21 @@
     }
   });
   $('programValidate').onclick = () => action(async () => {
+    const checked = documentValue();
     const result = await rpc('program_validate', {
-      program: documentValue()
+      program: checked
     });
-    message(`校验通过，共 ${result.step_count} 个展开步骤`);
+    if (JSON.stringify(checked) !== JSON.stringify(program)) return message('编辑区已变化，请重新校验');
+    const moves = result.steps?.filter(row => jointTypes.has(row.type)) || [];
+    let info = `校验通过，共 ${result.step_count} 个展开步骤`;
+    if (moves.length) {
+      const list = moves.length > 12 ? [...moves.slice(0,5), null, ...moves.slice(-5)] : moves;
+      info += ' · 预计目标（执行时按实际起点复核） ' + list.map(row =>
+        row ? 'J' + row.params.joint_id + ' ' + (Number.isFinite(row.preview_deg) ?
+          degrees(row.preview_deg) : '待取反馈') : '…').join(' → ');
+    }
+    message(info);
+    validatedDraft = JSON.stringify(checked);
   });
   $('programStart').onclick = () => action(() => start(documentValue()));
   $('programExport').onclick = () => action(async () => download(JSON.stringify(documentValue(), null, 2),
@@ -639,11 +761,22 @@
   function sourcePath(list, index) {
     if (index < 0) return null;
     for (const [i,row] of list.entries()) {
-      const width = row.type === 'repeat' ? row.count * row.steps.length : 1;
-      if (index < width) return row.type === 'repeat' ? i+'.'+index%row.steps.length : String(i);
+      const width = stepWidth(row);
+      if (index < width) return row.type === 'repeat'
+        ? i + '.' + sourcePath(row.steps, index % (width / row.count)) : String(i);
       index -= width;
     }
     return null;
+  }
+
+  function runningLabel(row) {
+    if (!jointTypes.has(row.type)) return labels[row.type] || row.type;
+    if (row.type !== 'joint_sweep') return labels[row.type] + ' · ' + summary(row);
+    const {joint_id, count, cycles, delta} = row.params;
+    const lap = Math.floor((row.sweep_step - 1) / (count * 2)) + 1;
+    const i = (row.sweep_step - 1) % (count * 2) + 1;
+    const offset = Math.min(i, 2*count-i) * delta;
+    return `J${joint_id} 往返 ${lap}/${cycles} · ${i <= count ? '去程' : '回程'} ${(i-1)%count+1}/${count} · 偏移 ${signed(offset)}`;
   }
 
   // 同一轮共享一个计时区间。轮号从 1 重新开始时，单独统计下一段循环。
@@ -782,7 +915,7 @@
         line.className = 'program-row';
         line.classList.toggle('current-step', active && index === current);
         line.textContent =
-          `步骤 ${index+1} · ${labels[step.type]||step.type}${step.cycle?' · 第 '+step.cycle+' 轮':''}${step.type==='wait'?' · '+step.seconds+' 秒':''}`;
+          `步骤 ${index+1} · ${runningLabel(step)}${step.cycle?' · 第 '+step.cycle+' 轮':''}${step.type==='wait'?' · '+step.seconds+' 秒':''}`;
         $('programRunning').append(line);
       });
     }
@@ -813,8 +946,9 @@
       const active = live && activeRun(run);
       const uncertain = !live && activeRun(run);
       const problem = run?.stop_unconfirmed || ['FAILED','INTERRUPTED'].includes(run?.status);
-      // 单次运动的状态由示教页下方展示，避免步进按钮在按下后换行移位。
-      execution.hidden = !(uncertain || problem || (run?.run_id && run.mode !== 'manual'));
+      // 手动运动结果在固定状态栏显示。停止未确认仍保留独立警告。
+      execution.hidden = !run?.stop_unconfirmed &&
+        (run?.mode === 'manual' || !(uncertain || problem || run?.run_id));
       execution.dataset.status = uncertain ? 'unknown' : (run?.status || '');
       $('executionName').textContent = run?.run_id ?
         `${run.name} · ${({sdk:'Python 脚本',program:'步骤程序',manual:'单次运动'})[run.mode] || '执行任务'}` :
@@ -833,7 +967,7 @@
       if (active && row) {
         if (row.cycle) detail.push(`第 ${row.cycle} 轮`);
         const point = row.point_name || points.find(p=>p.id && p.id===row.point_id)?.name;
-        detail.push(point || (row.type === 'wait' ? `等待 ${row.seconds} s` : labels[row.type]));
+        detail.push(point || (row.type === 'wait' ? `等待 ${row.seconds} s` : runningLabel(row)));
       }
       progress.hidden = !active || !run?.step_count || run.mode !== 'program';
       if (!progress.hidden) {

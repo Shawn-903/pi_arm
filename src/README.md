@@ -29,6 +29,9 @@ flowchart LR
   M <--> P[MoveIt 规划与 IK]
   M --> J[JointTrajectoryController]
   J --> H[硬件插件 / Backend]
+  G -->|关节力矩| E[JointEffortController]
+  N[ROS 2 力矩发布端] --> E
+  E -->|六轴 effort| H
   H <--> C[CanDriver / SocketCAN]
   C <--> R[六电机]
   H --> T[绳索正逆运动学]
@@ -39,8 +42,9 @@ flowchart LR
 - Topic 持续发布状态：`/pi_arm/hardware_state` → manager → `/pi_arm/state`；`/joint_states` → robot_state_publisher → `/tf`、`/tf_static`。
 - Service 处理管理操作与只读预览；Action 承载有任务编号、反馈、终态及取消的运动，定义见 [接口包](pi_arm_interfaces/README.md)。
 - controller_manager 的 50 Hz 循环依次 `read → update → write`。管理请求和停止确认由硬件服务线程处理。
-- 每次运动通过租约取得临时写入许可；硬件同时核对控制条件和新控制器命令。租约变更与 CAN 目标提交串行处理。CAN 接口另有进程独占锁，用于协调驱动实例对总线的占用。
-- 成功到位保留最终位置目标；用户取消或点击停止时，关闭轨迹写入并保持当前编码器位置。故障、超时和服务退出使用释放位置闭环的停止路径，确认条件见 [硬件包](pi_arm_hardware/README.md#停止并保持)。
+- [关节力矩控制器](pi_arm_hardware/README.md#关节力矩控制)接收 `JointEffort` 目标，硬件层每周期按反馈姿态换算为电机电流。位置与力矩控制器分别占用各自的命令接口，后端统一管理输出。
+- 位置运动通过租约取得临时写入许可；硬件同时核对控制条件和新控制器命令。租约变更与 CAN 目标提交串行处理。CAN 接口另有进程独占锁，用于协调驱动实例对总线的占用。
+- 位置任务成功到位保留最终位置目标；用户取消或点击停止时，关闭轨迹写入并保持当前编码器位置。故障、超时和服务退出使用释放位置闭环的停止路径，确认条件见 [硬件包](pi_arm_hardware/README.md#停止并保持)。
 - 只读/commissioning 使用独立监测节点。离线 RViz 显示通过独立 ROS 域与控制系统并行运行。
 
 ## 坐标和数据约定

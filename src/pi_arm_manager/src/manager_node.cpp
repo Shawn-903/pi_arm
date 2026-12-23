@@ -187,7 +187,7 @@ public:
         {std::lock_guard<std::mutex> lock(state_mutex_); h = hardware_; t = task_;
           if ((now() - last_hardware_time_).seconds() > hardware_timeout_) {h.connected = false;}}
         const auto decision = decide_motor_recovery(h, aggregate_state(h, t),
-          task_claimed_.load() || !control_token_.empty() || preview_active_.load() || h.axis_test_active,
+          task_claimed_.load() || !control_token_.empty() || preview_active_.load() || h.axis_test_active || h.torque_active,
           raw_still_frames_.load() >= 3, 0);
         if (!decision.allowed || h.commissioning || h.motion_stop_pending || h.motion_stop_failed) {
           response->success = false; response->code = 2001;
@@ -1007,7 +1007,9 @@ private:
       hardware_.motor_ages_sec.size() == ArrivalWindow::axes &&
       age + *std::max_element(hardware_.motor_ages_sec.begin(), hardware_.motor_ages_sec.end()) <=
       std::min(hardware_timeout_, ArrivalWindow::max_gap_sec);
-    const auto state = aggregate_state(hardware_, task_, verified);
+    const auto state = verified ?
+      aggregate_state(hardware_, task_, true, position_hold_->window().reversals()) :
+      aggregate_state(hardware_, task_);
     using State = pi_arm_interfaces::msg::RobotState;
     if (state == State::READY && position_hold_ && position_hold_->from_arrival() && !verified) {
       return State::RUNNING;
@@ -1226,11 +1228,8 @@ private:
     const auto & hw = hardware_;
     SettlingFeedback result;
     result.still_speed = still_velocity_;
-    const auto joint = std::find(hw.moving.begin(), hw.moving.end(), true);
-    if (joint != hw.moving.end()) {
-      result.moving_joint = static_cast<int>(joint - hw.moving.begin()) + 1;
-    }
     for (std::size_t i = 0; i < ArrivalWindow::axes; ++i) {
+      result.moving_joints[i] = hw.moving[i];
       result.motors[i].moving = hw.motor_moving[i];
       result.motors[i].id = hw.motor_ids[i];
       result.motors[i].position = hw.raw_output_positions_rad[i];

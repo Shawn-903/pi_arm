@@ -21,6 +21,7 @@ MOTIONS = {
     "move_preset",
 }
 MAX_STEPS = 10000
+JOINT_STEPS = {"joint_relative", "joint_absolute", "joint_sweep"}
 
 
 def number(value, label, *, positive=False):
@@ -100,6 +101,61 @@ def validate_motion(command, params):
         raise ValueError(f"输出轴限速范围为 1/6–{MAX_ANGULAR_SPEED_DEG_S:g} 度/秒")
 
 
+def joint_rows(kind, step, remaining):
+    """展开单关节指令。只保存顺序和参数，实测起点由执行器在派发前取得。"""
+    params = step.get("params")
+    if "point_id" in step or not isinstance(params, dict):
+        raise ValueError("单关节指令需要参数且不能引用点位")
+    angle = "target_angle" if kind == "joint_absolute" else "delta"
+    allowed = {"joint_id", angle, "max_speed", "output_speed_limit"}
+    if kind == "joint_sweep":
+        allowed.update(("count", "cycles", "dwell_s"))
+    if params.keys() - allowed:
+        raise ValueError("单关节指令含未支持的参数")
+    p = dict(max_speed=2.0, output_speed_limit=DEFAULT_ANGULAR_SPEED_DEG_S)
+    p.update(params)
+    validate_motion("motor_move", dict(p, target_angle=p.get(angle)))
+    if angle == "delta" and p[angle] == 0:
+        raise ValueError("关节步长不能为零")
+    if kind != "joint_sweep":
+        yield dict(type=kind, params=p)
+        return
+
+    count, cycles = p.get("count"), p.setdefault("cycles", 1)
+    if any(type(n) is not int or not 1 <= n <= MAX_STEPS for n in (count, cycles)):
+        raise ValueError("单程步数和往返轮数必须为正整数")
+    dwell = number(p.setdefault("dwell_s", 0), "每步停留时间")
+    if dwell < 0:
+        raise ValueError("每步停留时间不能为负")
+    if 2 * count * cycles * (2 if dwell else 1) > remaining:
+        raise ValueError(f"展开后最多 {MAX_STEPS} 个步骤（含停留）")
+    for i in range(1, 2 * count * cycles + 1):
+        yield dict(type=kind, params=p.copy(), sweep_step=i)
+        if dwell:
+            yield dict(type="wait", seconds=dwell, sweep_step=i)
+
+
+def joint_command(row, origin, check_target):
+    """对已知起点进行预检，运行时用实际起点重新计算单关节目标。"""
+    kind, p = row["type"], row["params"]
+    command = dict(joint_id=p["joint_id"], max_speed=p["max_speed"], output_speed_limit=p["output_speed_limit"])
+    if kind == "joint_absolute":
+        target = p["target_angle"]
+    elif kind == "joint_relative":
+        target = origin + p["delta"]
+    else:
+        count = p["count"]
+        if row["sweep_step"] == 1:
+            # 整段单调去程和原路返回都在两端之间。首步前先核对折返点与回程终点。
+            for endpoint in (origin, origin + count * p["delta"]):
+                check_target("motor_move", dict(command, target_angle=endpoint))
+        i = (row["sweep_step"] - 1) % (2 * count) + 1
+        target = origin + min(i, 2 * count - i) * p["delta"]
+    command["target_angle"] = target
+    check_target("motor_move", command)
+    return command
+
+
 def validate_program(document):
     document = program_archive(document)
     name = document.get("name")
@@ -123,6 +179,19 @@ def validate_program(document):
                     raise ValueError("循环次数应为正整数，且仅支持单层循环")
                 for iteration in range(count):
                     append(step.get("steps"), True, iteration + 1)
+                continue
+            if kind in JOINT_STEPS:
+                first = len(expanded) + 1
+                try:
+                    for result in joint_rows(kind, step, MAX_STEPS - len(expanded)):
+                        if len(expanded) >= MAX_STEPS:
+                            raise ValueError(f"展开后最多 {MAX_STEPS} 个步骤")
+                        result["source_index"] = index
+                        if cycle is not None:
+                            result["cycle"] = cycle
+                        expanded.append(result)
+                except ValueError as error:
+                    raise ValueError(f"步骤 {first}：{error}") from error
                 continue
             if kind == "wait":
                 if number(step.get("seconds"), "等待时间") < 0:

@@ -11,7 +11,7 @@ import time
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.time import Time
-from pi_arm_interfaces.msg import ExecutionState
+from pi_arm_interfaces.msg import ExecutionState, RobotState, TaskState
 from pi_arm_interfaces.srv import ControlSession, ExecutionCommand, StopMotion
 from pi_arm_websocket.commands import CommandGateway
 from pi_arm_websocket.frames import multiply, quaternion, pose_record
@@ -22,7 +22,7 @@ from pi_arm_websocket.ros_bridge import RosBridge
 from pi_arm_websocket.state_payload import robot_state_payload, json_safe
 
 from .engine import Engine, ExecutionError
-from .plan import validate_motion
+from .plan import JOINT_STEPS, joint_command, validate_motion
 from .store import Store, encode
 
 DEFAULT_MOVEL_PARAMS = dict(linear_vel=20.0, linear_acc=20.0, angular_vel=4.0, angular_acc=5.0)
@@ -194,6 +194,12 @@ class Adapter:
     async def freeze(self, steps):
         catalog = await asyncio.to_thread(self.bridge.points.list)
         output = []
+        # 推算可预见的目标，仅用于校验。MoveL 后须等实际关节反馈，不能沿用旧姿态。
+        predicted, origin = [None] * 6, None
+        if any(row["type"] in JOINT_STEPS for row in steps):
+            state = self.bridge.state_snapshot()
+            if state and self.bridge.frame_model.feedback(state.hardware)["valid"]:
+                predicted = list(map(math.degrees, state.hardware.positions))
         for index, row in enumerate(deepcopy(steps), 1):
             if row.get("point_id"):
                 point = self.point(row["point_id"], catalog)
@@ -203,8 +209,21 @@ class Adapter:
             if row["type"] != "wait":
                 try:
                     row["params"].setdefault("output_speed_limit", DEFAULT_ANGULAR_SPEED_DEG_S)
-                    validate_motion(row["type"], row["params"])
-                    self.check_joint_targets(row["type"], row["params"])
+                    kind, p = row["type"], row["params"]
+                    if kind in JOINT_STEPS:
+                        axis = p["joint_id"] - 1
+                        if kind != "joint_sweep" or row["sweep_step"] == 1:
+                            origin = predicted[axis]
+                        if kind == "joint_absolute" or origin is not None:
+                            target = joint_command(row, origin, self.check_joint_targets)["target_angle"]
+                            row["preview_deg"] = predicted[axis] = target
+                    else:
+                        validate_motion(kind, p)
+                        self.check_joint_targets(kind, p)
+                        if kind in ("move", "movej"):
+                            predicted = list(p["targets" if kind == "move" else "target"])
+                        elif kind == "movel":
+                            predicted = [None] * 6
                 except ValueError as error:
                     raise ValueError(f"步骤 {index}：{error}") from error
             output.append(row)
@@ -244,6 +263,31 @@ class Adapter:
         for key, value in defaults.items():
             params.setdefault(key, value)
 
+    def _step_feedback(self):
+        state = self.bridge.state_snapshot()
+        hardware = state.hardware if state else None
+        frames = self.bridge.frame_model.feedback(hardware)
+        if not frames["valid"]:
+            raise ExecutionError(2001, "步进未发送，等待六轴反馈更新并确认静止")
+        if state.hold_error or hardware.motion_stop_failed or hardware.motion_stop_pending:
+            raise ExecutionError(2001, state.hold_error or "步进未发送，停止尚未确认")
+        if state.task.status == TaskState.RUNNING:
+            raise ExecutionError(2001, "步进未发送，上一项运动尚未结束")
+        if len(hardware.moving) != 6 or len(hardware.motor_moving) != 6:
+            raise ExecutionError(2001, "步进未发送，六轴运动反馈不完整")
+        # 同一帧 READY + 已到位才代表 manager 的连续保持窗口已通过。
+        # 首次准入没有到位记录，仍要求原始运动标志全部清除。
+        reached = (state.task.task_id > 0 and state.task.status == TaskState.SUCCEEDED
+                   and state.task.arrival_state == "reached")
+        if (state.state != RobotState.READY or not hardware.control_permitted or
+                (not reached and (any(hardware.moving) or any(hardware.motor_moving)))):
+            raise ExecutionError(2001, "步进未发送，等待控制器确认静止并就绪")
+        return hardware, frames
+
+    def joint_position_deg(self, joint_id):
+        hardware, _ = self._step_feedback()
+        return math.degrees(hardware.positions[joint_id - 1])
+
     async def resolve(self, command, params):
         params = deepcopy(params)
         point = None
@@ -272,11 +316,7 @@ class Adapter:
             command = params.pop("motion")
             self.point_target(command, params, point)
         if command == "step_move":
-            state = self.bridge.state_snapshot()
-            hardware = state.hardware if state else None
-            frames = self.bridge.frame_model.feedback(hardware)
-            if not frames["valid"] or state.task.status == 1 or any(hardware.motor_moving):
-                raise ExecutionError(2001, "步进需要新鲜、有效且静止的反馈")
+            hardware, frames = self._step_feedback()
             space, axis, delta = params.pop("space"), params.pop("axis"), params.pop("delta")
             if space == "joint":
                 command = "motor_move"

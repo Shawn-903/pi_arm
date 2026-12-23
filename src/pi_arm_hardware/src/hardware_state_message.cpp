@@ -1,9 +1,41 @@
 #include "pi_arm_hardware/hardware_state_message.hpp"
 
 #include "pi_arm_hardware/backend.hpp"
+#include "pi_arm_hardware/torque_profile.hpp"
 
 namespace pi_arm_hardware
 {
+
+void append_torque_state(
+  pi_arm_interfaces::msg::HardwareState & message, const HardwareSample & sample,
+  const BackendConfig & config, const RealBackend & backend, const TorqueFeedback & torque)
+{
+  message.torque_active = torque.active;
+  message.torque_session_id = torque.session;
+  message.torque_sequence = torque.sequence;
+  message.torque_cycles = torque.cycles;
+  message.torque_status = torque.status;
+  message.joint_torque_active = torque.joint;
+  message.joint_torques_nm = torque.joint_nm;
+  message.torque_targets_raw.assign(torque.targets_raw.begin(), torque.targets_raw.end());
+  message.torque_motor_id = torque.motor_id;
+  message.torque_target_iq_raw = torque.target_raw;
+  message.torque_streaming = torque.streaming;
+  message.motor_amps_per_count = kMgAmpsPerCount;
+  message.motor_iq_raw = sample.motor_iq_raw;
+  const auto & cable = backend.cable_parameters();
+  message.swap_wrist_channels = cable.swap_wrist_channels;
+  message.cable_drum_radii_mm = {
+    cable.axis1.motor_radius_mm, cable.axis2.motor_radius_mm, cable.axis3.motor_radius_mm,
+    cable.axis4.motor_radius_mm, cable.axis5.motor_radius_mm,
+    cable.axis6_branch_a.motor_radius_mm, cable.axis6_branch_b.motor_radius_mm};
+  for (const auto & actuator : config.actuators) {
+    const auto profile = torque_profile(actuator.motor_id, actuator.protocol_angle_ratio);
+    message.motor_nm_per_amp.push_back(profile.nm_per_amp);
+    message.motor_rated_nm.push_back(profile.rated_nm);
+    message.motor_peak_nm.push_back(profile.peak_nm);
+  }
+}
 
 pi_arm_interfaces::msg::HardwareState make_hardware_state_message(
   const HardwareSample & sample, const std::vector<std::string> & joint_names,

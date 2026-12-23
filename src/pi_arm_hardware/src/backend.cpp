@@ -90,14 +90,38 @@ RealBackend::~RealBackend()
   cleanup();
 }
 
+bool RealBackend::motor_feedback_ready(const bool require_still, MotorSnapshot * feedback) const
+{
+  if (reboot_reference_uncertain_.load()) {return false;}
+  if (!driver_ || !driver_->running() || config_.read_only || (!config_.commissioning && !config_.allow_real_control) ||
+    (driver_->mode() != pi_arm_can::DriverMode::MONITORING &&
+    driver_->mode() != pi_arm_can::DriverMode::CONTROL)) {return false;}
+  auto snapshot = driver_->snapshot();
+  const auto now = std::chrono::steady_clock::now();
+  for (const auto & actuator : config_.actuators) {
+    const auto & state = snapshot.at(actuator.motor_id);
+    if (!state.angle_valid || !state.status1_valid || !state.status2_valid ||
+      !std::isfinite(state.protocol_angle_deg) || state.error_state != 0 ||
+      std::chrono::duration<double>(now - state.angle_update).count() > 0.3 ||
+      std::chrono::duration<double>(now - state.status1_update).count() > 0.3 ||
+      std::chrono::duration<double>(now - state.status2_update).count() > 0.3 ||
+      (require_still && (state.protocol_speed_dps != 0.0 || state.stationary_samples < 3)))
+    {return false;}
+  }
+  if (feedback) {*feedback = std::move(snapshot);}
+  return true;
+}
+
 void RealBackend::configure()
 {
+  torque_session_origin_.reset();
   motion_history_ = {};
   for (auto & detector : motor_motion_detectors_) {detector.reset();}
   for (auto & detector : joint_motion_detectors_) {detector.reset();}
   pi_arm_can::DriverConfig driver_config;
   driver_config.interface_name = config_.can_interface;
   driver_config.read_only = config_.read_only;
+  driver_config.allow_torque = (config_.commissioning || config_.allow_real_control) && !config_.read_only;
   for (const auto & actuator : config_.actuators) {
     driver_config.motor_ids.push_back(actuator.motor_id);
   }
@@ -170,6 +194,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     sample.motor_has_error.assign(kAxisCount, false);
     sample.motor_in_motion.assign(kAxisCount, false);
     sample.motor_fresh.assign(kAxisCount, false);
+    if (config_.commissioning || config_.allow_real_control) {sample.motor_iq_raw.assign(kAxisCount, 0);}
     sample.motor_error_codes.assign(kAxisCount, 0);
     sample.motor_ages_sec.assign(kAxisCount, std::numeric_limits<double>::infinity());
     sample.raw_protocol_positions_deg.assign(kAxisCount, nan);
@@ -212,6 +237,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     for (std::size_t index = 0; index < kAxisCount; ++index) {
       const auto & actuator = config_.actuators[index];
       const auto & state = snapshot.at(actuator.motor_id);
+      feedback_protocol_deg_[index] = state.angle_valid ? state.protocol_angle_deg : nan;
       angle_valid[index] = state.angle_valid;
       velocity_valid[index] = state.status2_valid;
       if (state.angle_valid) {
@@ -231,6 +257,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
         output_velocities[index] =
           protocol_velocity_to_output_rad_s(state.protocol_speed_dps, actuator);
       }
+      if (config_.commissioning || config_.allow_real_control) {sample.motor_iq_raw[index] = state.iq_or_power_raw;}
       if (state.status1_valid) {
         motor_enabled[index] = motor_is_enabled(state);
         if (motor_enabled[index]) {enabled_mask |= 1U << index;}
@@ -351,7 +378,9 @@ bool RealBackend::read(HardwareSample & sample) noexcept
     const bool all_velocities_valid =
       std::all_of(
       velocity_valid.begin(), velocity_valid.end(), [](const bool value) {return value;});
-    if (sample.kinematics_valid && all_velocities_valid) {
+    pi_arm_transmission::Matrix6 inverse_columns{};
+    bool inverse_valid = sample.kinematics_valid && all_velocities_valid;
+    if (inverse_valid) {
       pi_arm_transmission::Vector6 recovered_velocity{};
       const auto status = motion.output_to_joint_velocity(
         last_joint_positions_rad_, output_velocities, recovered_velocity);
@@ -375,6 +404,8 @@ bool RealBackend::read(HardwareSample & sample) noexcept
           basis[motor] = 1.0;
           const auto resolution_status = motion.output_to_joint_velocity(
             last_joint_positions_rad_, basis, mapped);
+          if (!resolution_status) {inverse_valid = false;}
+          inverse_columns[motor] = mapped;
           for (std::size_t joint = 0; joint < kAxisCount; ++joint) {
             const double gain = resolution_status ? std::abs(mapped[joint]) : nan;
             joint_deadbands[joint] += gain * output_deadbands[motor];
@@ -451,7 +482,13 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       config_.allow_real_control && calibration_.valid && sample.kinematics_valid &&
       all_fresh && !any_motor_error && !stopping &&
       stop_status != pi_arm_can::MotionStopStatus::FAILED && !rejected;
-    sample.control_permitted = feedback_ready && all_enabled && !hold_failure;
+    {
+      std::lock_guard<std::mutex> lock(feedback_mutex_);
+      inverse_columns_ = inverse_columns;
+      inverse_stamp_ = inverse_valid && feedback_ready && all_enabled && !hold_failure ?
+        now : std::chrono::steady_clock::time_point{};
+    }
+    sample.control_permitted = feedback_ready && all_enabled && !hold_failure && !axis_test_active_ && !torque_busy();
 
     feedback_generation_.store(generation);
     control_permitted_.store(sample.control_permitted);
@@ -464,7 +501,7 @@ bool RealBackend::read(HardwareSample & sample) noexcept
         const auto & state = snapshot.at(command.motor_id);
         return motor_is_enabled(state);
       });
-    if (!sample.control_permitted && !retained_hold && !axis_test_active_ && !commissioning_hold &&
+    if (!sample.control_permitted && !retained_hold && !axis_test_active_ && !torque_busy() && !commissioning_hold &&
       !(sample.teaching_active && !motion_write_gate_.armed())) {
       // Feedback, calibration and kinematics validity are independent of an
       // accepted motion lease. Losing any prerequisite revokes the lease and
@@ -472,9 +509,10 @@ bool RealBackend::read(HardwareSample & sample) noexcept
       disarm_motion(0U, false, feedback_hold_epoch);
     }
     sample.driver_mode = pi_arm_can::to_string(driver_->mode());
-    sample.motor_test_permitted = config_.commissioning && !axis_test_active_ &&
-      !axis_test_stop_failed_ && axis_test_raw_ready(true);
-    sample.joint_test_permitted = sample.motor_test_permitted && sample.calibrated &&
+    sample.motor_test_permitted = (config_.commissioning || (feedback_ready &&
+      !motion_write_gate_.armed() && !hold_failure)) && !axis_test_active_ && !torque_busy() &&
+      !axis_test_stop_failed_ && motor_feedback_ready(true);
+    sample.joint_test_permitted = config_.commissioning && sample.motor_test_permitted && sample.calibrated &&
       sample.kinematics_valid && all_enabled;
     return true;
   } catch (const std::exception & error) {
@@ -661,6 +699,11 @@ MotionArmResult RealBackend::stop_and_hold(const std::vector<std::uint8_t> & mot
 MotionArmResult RealBackend::set_motion_armed(
   const bool armed, const std::uint64_t lease_id, const double max_output_velocity, const bool hold_position) noexcept
 {
+  if (torque_busy()) {
+    if (armed || lease_id != 0U) {return {false, false, "torque output owns the actuator bus"};}
+    const auto stop = stop_torque("停止力矩输出");
+    return {stop.success, false, stop.message};
+  }
   // Feedback remains readable while inactive, but cannot reactivate motion.
   if ((armed || hold_position) && !active_.load()) {
     return {false, false, "backend is inactive; activate before arming or holding"};
@@ -755,6 +798,7 @@ MotionArmResult RealBackend::set_motion_armed(
       false, motion_write_gate_.armed(),
       "invalid/conflicting motion lease or no finite idle command baseline"};
   }
+  torque_session_origin_.reset();
   output_speed_limit_rad_s_ = speed_limit;
   motion_generation_.store(generation);
   held_motor_mask_.store(0);
@@ -1000,6 +1044,17 @@ bool RealBackend::write(
 ManagementResult RealBackend::manage(
   const pi_arm_can::ManagementOperation operation, const int motor_id) noexcept
 {
+  if (torque_busy()) {
+    if (operation != pi_arm_can::ManagementOperation::MOTOR_OFF) {
+      return {false, 2003, "release torque before motor management"};
+    }
+    const auto stop = stop_torque("电机下使能");
+    if (!stop.success) {return stop;}
+  }
+  if (axis_test_active_ && operation == pi_arm_can::ManagementOperation::MOTOR_OFF) {
+    const auto stop = stop_axis_test("电机下使能");
+    if (!stop.success) {return stop;}
+  }
   if (teaching_active_.load() && operation == pi_arm_can::ManagementOperation::MOTOR_RUN) {
     return {false, 2001, "exit drag teaching to hold the current position before enabling"};
   }
@@ -1124,6 +1179,7 @@ ManagementResult RealBackend::manage(
 
 ManagementResult RealBackend::set_teaching(const bool enabled) noexcept
 {
+  if (axis_test_active_ || torque_busy()) {return {false, 2003, "stop torque before teaching"};}
   if (!active_.load() || config_.read_only || config_.commissioning || !config_.allow_real_control || !driver_) {
     return {false, 2001, "drag teaching requires normal writable hardware"};
   }

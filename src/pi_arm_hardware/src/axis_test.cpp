@@ -20,35 +20,14 @@ constexpr double kJointSessionLimitDeg = 2.0;
 constexpr double kJointSpeedLimitDegS = 20.0;
 }
 
-bool RealBackend::axis_test_raw_ready(const bool require_still, MotorSnapshot * feedback) const
-{
-  if (reboot_reference_uncertain_.load()) {return false;}
-  if (!driver_ || !driver_->running() || config_.read_only || !config_.commissioning ||
-    (driver_->mode() != pi_arm_can::DriverMode::MONITORING &&
-    driver_->mode() != pi_arm_can::DriverMode::CONTROL)) {return false;}
-  auto snapshot = driver_->snapshot();
-  const auto now = std::chrono::steady_clock::now();
-  for (const auto & actuator : config_.actuators) {
-    const auto & state = snapshot.at(actuator.motor_id);
-    if (!state.angle_valid || !state.status1_valid || !state.status2_valid ||
-      !std::isfinite(state.protocol_angle_deg) || state.error_state != 0 ||
-      std::chrono::duration<double>(now - state.angle_update).count() > 0.3 ||
-      std::chrono::duration<double>(now - state.status1_update).count() > 0.3 ||
-      std::chrono::duration<double>(now - state.status2_update).count() > 0.3 ||
-      (require_still && (state.protocol_speed_dps != 0.0 || state.stationary_samples < 3)))
-    {return false;}
-  }
-  if (feedback) {*feedback = std::move(snapshot);}
-  return true;
-}
-
 ManagementResult RealBackend::start_axis_test(
   const std::string & space, const int axis_id, const double delta_deg, const double speed_deg_s)
 {
-  if (axis_test_active_) {return {false, 2003, "another axis test is active"};}
+  if (!config_.commissioning) {return {false, 2001, "steps require commissioning"};}
+  if (axis_test_active_ || torque_busy()) {return {false, 2003, "another axis test is active"};}
   const auto generation = driver_ ? driver_->connection_generation() : 0U;
   if (axis_test_stop_failed_) {return {false, 2001, "previous stop not acknowledged; retry Stop first"};}
-  if (!axis_test_raw_ready(true)) {
+  if (!motor_feedback_ready(true)) {
     return {false, 2001, "axis test requires commissioning mode and six fresh, error-free, stationary motors"};
   }
   const bool motor_test = space == "motor";
@@ -211,7 +190,9 @@ bool RealBackend::heartbeat_axis_test(const std::uint64_t test_id)
 
 ManagementResult RealBackend::stop_axis_test(const std::string & reason, const bool hold_position)
 {
-  if (!axis_test_active_ && !axis_test_stop_failed_ && held_motor_mask_.load() == 0) {
+  if (torque_busy()) {return {false, 2003, "use torque stop"};}
+  if (!axis_test_active_ && !axis_test_stop_failed_ &&
+    (!config_.commissioning || held_motor_mask_.load() == 0)) {
     return {true, 0, "no active axis test"};
   }
   std::vector<std::uint8_t> ids;
@@ -238,7 +219,7 @@ void RealBackend::update_axis_test(const HardwareSample & sample)
   if (std::chrono::duration<double>(now - axis_test_heartbeat_).count() > 0.8) {
     stop_axis_test("stopped: browser heartbeat expired", true); return;
   }
-  if (axis_test_generation_ != driver_->connection_generation() || !axis_test_raw_ready(false) ||
+  if (axis_test_generation_ != driver_->connection_generation() || !motor_feedback_ready(false) ||
     (axis_test_space_ == "joint" && (!sample.calibrated || !sample.kinematics_valid)))
   {stop_axis_test("failed: feedback unavailable or fault"); return;}
   if (std::chrono::duration<double>(now - axis_test_started_).count() > axis_test_timeout_sec_) {

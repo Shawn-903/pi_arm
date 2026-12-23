@@ -1,4 +1,4 @@
-# Dedicated commissioning mode only. Motor sign follows protocol, not motor_direction.
+# Position steps require commissioning.
 # operation: start | heartbeat | stop
 string operation
 string space

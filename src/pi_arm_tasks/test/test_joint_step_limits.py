@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from ament_index_python.packages import get_package_share_directory
+from pi_arm_interfaces.msg import RobotState, TaskState
 from pi_arm_tasks.execution.engine import ExecutionError
 from pi_arm_tasks.execution.node import Adapter
+from pi_arm_tasks.execution.plan import validate_program
 from pi_arm_websocket.frames import FrameModel
 
 
@@ -19,10 +21,11 @@ def motion():
     model = FrameModel(urdf, names, limits)
     feedback = SimpleNamespace(
         connected=True, control_permitted=True, kinematics_valid=True, joint_names=names, fresh=[True] * 6,
-        motor_fresh=[True] * 6, motor_moving=[False] * 6,
+        motor_fresh=[True] * 6, motor_moving=[False] * 6, moving=[False] * 6,
+        motion_stop_failed=False, motion_stop_pending=False,
         positions=list(map(math.radians, [1, 100.69901042, -172.20071944, 0, 0, 0])),
     )
-    state = SimpleNamespace(hardware=feedback, task=SimpleNamespace(status=0))
+    state = SimpleNamespace(hardware=feedback, task=TaskState(), state=RobotState.READY, hold_error="")
     bridge = SimpleNamespace(hardware_type="mock", read_only=False, commissioning=False,
                              frame_model=model, state_snapshot=lambda: state, send_goal=AsyncMock(return_value=42))
     return Adapter(bridge), feedback
@@ -51,12 +54,69 @@ def test_joint_command_sends_only_selected_axis(motion, command, params, speed):
     assert math.degrees(feedback.positions[2]) == pytest.approx(-172.20071944)
 
 
+def test_program_joint_preview_uses_prior_steps_and_total_angles(motion):
+    adapter, feedback = motion
+    adapter.bridge.points = SimpleNamespace(list=lambda: {"points": []})
+    rows = [
+        dict(type="joint_absolute", params=dict(joint_id=3, target_angle=-10)),
+        dict(type="joint_relative", params=dict(joint_id=3, delta=2)),
+        dict(type="joint_sweep", params=dict(joint_id=3, delta=2, count=3, cycles=2)),
+        dict(type="joint_relative", params=dict(joint_id=3, delta=-1)),
+    ]
+    frozen = asyncio.run(adapter.freeze(validate_program(dict(name="j3", steps=rows))))
+    assert [r["preview_deg"] for r in frozen] == [-10, -8] + [-6, -4, -2, -4, -6, -8]*2 + [-9]
+    assert adapter.joint_position_deg(3) == pytest.approx(-172.20071944)
+    feedback.motor_fresh[1] = False
+    with pytest.raises(ExecutionError):
+        adapter.joint_position_deg(3)
+    adapter.bridge.send_goal.assert_not_awaited()
+
+
+def test_sweep_preflight_checks_endpoint_and_resets_after_movel(motion):
+    adapter, feedback = motion
+    adapter.bridge.points = SimpleNamespace(list=lambda: {"points": []})
+    row = dict(type="joint_sweep", params=dict(joint_id=2, delta=0.5, count=3))
+    doc = dict(name="J2", steps=[row])
+    with pytest.raises(ValueError, match="步骤 1.*J2"):
+        asyncio.run(adapter.freeze(validate_program(doc)))
+    doc["steps"].insert(0, dict(type="movel", params=dict(target=[0]*6, linear_vel=2,
+                                 linear_acc=2, angular_vel=2, angular_acc=2)))
+    frozen = asyncio.run(adapter.freeze(validate_program(doc)))
+    assert len(frozen) == 7 and all("preview_deg" not in step for step in frozen[1:])
+    adapter.bridge.send_goal.assert_not_awaited()
+
+
 @pytest.mark.parametrize("field,value", [("fresh", False), ("motor_moving", True)])
 def test_step_requires_fresh_stationary_feedback(motion, field, value):
     adapter, feedback = motion
     getattr(feedback, field)[2] = value
     with pytest.raises(ExecutionError, match="静止"):
         asyncio.run(adapter.resolve("step_move", dict(space="joint", axis=1, delta=-1)))
+    adapter.bridge.send_goal.assert_not_awaited()
+
+
+@pytest.mark.parametrize("space", ["joint", "position", "orientation"])
+def test_followup_step_uses_verified_arrival_with_raw_flags(motion, space):
+    adapter, feedback = motion
+    state = adapter.bridge.state_snapshot()
+    state.task = TaskState(task_id=9, status=TaskState.SUCCEEDED, arrival_state="reached")
+    feedback.moving[2] = feedback.motor_moving[2] = True
+    params = dict(space=space, axis=1, delta=-0.1)
+    step = asyncio.run(adapter.resolve("step_move", params))
+    assert step["type"] == ("motor_move" if space == "joint" else "movel")
+    assert feedback.moving[2] and feedback.motor_moving[2]
+    for obj, field, value in (
+        (state, "state", RobotState.RUNNING), (state, "hold_error", "drift"),
+        (state.task, "arrival_state", "not_reached"), (state.task, "status", TaskState.RUNNING),
+        (feedback, "control_permitted", False), (feedback, "motion_stop_pending", True),
+        (feedback, "motion_stop_failed", True), (feedback, "motor_fresh", [False] * 6),
+        (feedback, "moving", []),
+    ):
+        old = getattr(obj, field)
+        setattr(obj, field, value)
+        with pytest.raises(ExecutionError):
+            asyncio.run(adapter.resolve("step_move", params))
+        setattr(obj, field, old)
     adapter.bridge.send_goal.assert_not_awaited()
 
 

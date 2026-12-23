@@ -18,7 +18,7 @@ ManagementResult RealBackend::set_zero_reference(
   if (!config_.commissioning || config_.read_only || !reference_pose_confirmed) {
     return {false, 2001, "software zero requires commissioning mode and a confirmed physical reference pose"};
   }
-  if (axis_test_active_ || motion_write_gate_.armed() || teaching_active_.load() ||
+  if (axis_test_active_ || torque_busy() || motion_write_gate_.armed() || teaching_active_.load() ||
     axis_test_stop_failed_ || std::atomic_load(&stop_hold_failure_))
   {
     return {false, 2003, "stop the active task and confirm holding before setting software zero"};
@@ -60,7 +60,7 @@ ManagementResult RealBackend::set_zero_reference(
       const auto deadline = Clock::now() + std::chrono::milliseconds(300);
       MotorSnapshot snapshot;
       while (true) {
-        if (!axis_test_raw_ready(true, &snapshot) || driver_->connection_generation() != generation) {
+        if (!motor_feedback_ready(true, &snapshot) || driver_->connection_generation() != generation) {
           return {false, 2001, "software zero requires six fresh, stationary, error-free motors"};
         }
         bool all_updated = true;

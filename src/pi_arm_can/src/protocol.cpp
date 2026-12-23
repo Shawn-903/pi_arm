@@ -27,6 +27,16 @@ CanFrame make_request(const std::uint8_t motor_id, const Opcode opcode)
   return frame;
 }
 
+CanFrame make_torque_command(const std::uint8_t motor_id, const int iq_raw)
+{
+  if (iq_raw < -2048 || iq_raw > 2048) {
+    throw std::out_of_range("CAN torque current outside [-2048, 2048]");
+  }
+  auto frame = make_request(motor_id, Opcode::TORQUE_CONTROL);
+  write_le<std::int16_t>(&frame.data[4], static_cast<std::int16_t>(iq_raw));
+  return frame;
+}
+
 CanFrame make_position_command(
   const std::uint8_t motor_id, const double protocol_angle_deg,
   const double max_protocol_speed_dps)

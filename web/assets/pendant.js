@@ -127,6 +127,9 @@
       return;
     }
     $('stepStatus').removeAttribute('title');
+    window.PiArmConsole.stepResult();
+    $('stepStatus').textContent = '正在提交步进请求…';
+    $('stepStatus').className = '';
     sending = true;
     refresh(state, gate);
     try {
@@ -143,6 +146,7 @@
       $('stepStatus').title = result.step_id || '';
       $('stepStatus').className = '';
     } catch (error) {
+      window.PiArmConsole.stepResult(error.message);
       $('stepStatus').textContent = error.message;
       $('stepStatus').className = 'status-error';
     } finally {

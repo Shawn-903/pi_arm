@@ -29,6 +29,7 @@ COMMANDS = POINT_COMMANDS | EXECUTION_COMMANDS | {'get_info', 'get_state'} | {
     "output_move",
     "move_preset",
     "axis_test", "axis_test_heartbeat", "axis_test_stop",
+    "torque_start", "torque_heartbeat", "torque_stop",
     "enable_motor",
     "disable_motor",
     "reset_motor",

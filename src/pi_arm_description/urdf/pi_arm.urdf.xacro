@@ -3,6 +3,7 @@
   <xacro:arg name="backend" default="mock" />
   <xacro:arg name="can_interface" default="can0" />
   <xacro:arg name="bitrate" default="1000000" />
+  <xacro:arg name="control_rate_hz" default="50" />
   <xacro:arg name="cable_kinematics_file" default="" />
   <xacro:arg name="j2_compensation_file" default="" />
   <xacro:arg name="calibration_file" default="" />
@@ -337,6 +338,9 @@
     <hardware>
       <plugin>pi_arm_hardware/PiArmSystemHardware</plugin>
       <param name="backend">$(arg backend)</param>
+      <xacro:property name="control_hz" value="$(arg control_rate_hz)" />
+      <param name="state_poll_interval_ms">${1000 // int(control_hz)}</param>
+      <param name="status1_poll_divider">${int(control_hz) // 10}</param>
       <param name="can_interface">$(arg can_interface)</param>
       <param name="bitrate">$(arg bitrate)</param>
       <param name="cable_kinematics_file">$(arg cable_kinematics_file)</param>
@@ -355,6 +359,7 @@
       <param name="motor_direction">1</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
@@ -368,6 +373,7 @@
       <param name="feedback_position_tolerance_rad">0.05235987755982989</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
@@ -380,6 +386,7 @@
       <param name="feedback_position_tolerance_rad">0.05235987755982989</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
@@ -391,6 +398,7 @@
       <param name="motor_direction">-1</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
@@ -402,6 +410,7 @@
       <param name="motor_direction">-1</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
@@ -413,10 +422,15 @@
       <param name="motor_direction">1</param>
       <command_interface name="position" />
       <command_interface name="velocity" />
+      <command_interface name="effort" />
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
       <state_interface name="velocity" />
     </joint>
+    <gpio name="effort_stream">
+      <command_interface name="session" />
+      <command_interface name="sequence" />
+    </gpio>
   </ros2_control>
 </robot>

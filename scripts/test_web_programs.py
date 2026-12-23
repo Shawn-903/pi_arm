@@ -16,6 +16,62 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
+def check_joint_steps(page, prefix):
+    """只在独立 mock 环境运行。核对固定起点、循环内高亮和程序往返存档。"""
+    if page.evaluate("lastState.hardware_type") != "mock":
+        raise RuntimeError("需要独立 mock")
+    page.locator("#programName").fill(prefix + "-joint")
+    box = page.locator("#programInspector")
+    for kind, value in (("joint_absolute", "0.1"), ("joint_relative", "0.1"), ("joint_sweep", "-0.1")):
+        page.locator(f'[data-program-add="{kind}"]').click()
+        box.get_by_label("运动关节").select_option("2")
+        box.locator("input").first.fill(value)
+    box.get_by_label("单程步数").fill("2")
+    box.get_by_label("往返轮数").fill("2")
+    box.get_by_label("每步停留").fill("0.15")
+    assert "0° → -0.1° → -0.2° → -0.1° → 0°" in box.inner_text()
+    box.get_by_label("有符号步长").fill("0")
+    page.locator("#programValidate").click()
+    assert box.locator('[aria-invalid="true"]').count() == 1
+    box.get_by_label("有符号步长").fill("-0.1")
+    page.locator("#programValidate").click()
+    page.wait_for_function('programStatus.textContent.includes("18 个展开步骤")')
+    assert "J2 0.2°" in page.locator("#programStatus").inner_text()
+    page.locator("#programSave").click()
+    page.wait_for_function('programStatus.textContent.includes("已保存") && programSelect.value')
+    with page.expect_download() as download:
+        page.locator("#programExport").click()
+    saved = Path(download.value.path()).read_bytes()
+    assert [r["type"] for r in json.loads(saved)["steps"]] == ["joint_absolute", "joint_relative", "joint_sweep"]
+    page.locator("#programNew").click()
+    page.locator("#programLoad").click()
+    page.wait_for_function('document.querySelectorAll("#programOutline button").length===3')
+    page.locator("#programOutline button").last.click()
+    assert box.get_by_label("往返轮数").input_value() == "2"
+    page.locator("#programStart").click()
+    page.wait_for_function('lastState.execution?.name === programName.value && lastState.execution?.step_index>=3')
+    page.wait_for_selector('#programOutline [data-path="2"].current-step')
+    page.wait_for_function('lastState.execution?.status==="SUCCEEDED"', timeout=30000)
+    rows = page.evaluate('''async () => (await PiArmControl.request('run_get',
+                              {run_id:lastState.execution.run_id})).steps''')
+    assert len(rows) == 18 and all(r["status"] == "SUCCEEDED" for r in rows)
+    assert abs(rows[1]["params"]["target_angle"] - rows[1]["origin_deg"] - 0.1) < 1e-6
+    origin = rows[2]["origin_deg"]
+    for row, k in zip(rows[2::2], [1, 2, 1, 0]*2):
+        assert row["params"]["joint_id"] == 2 and row["origin_deg"] == origin
+        assert abs(row["params"]["target_angle"] - (origin - 0.1*k)) < 1e-6
+    page.locator("#programDelete").click()
+    page.locator("#acceptAction").click()
+    page.wait_for_function('pending.size===0')
+    page.locator("#programImport").set_input_files(dict(name="joint.json", mimeType="application/json", buffer=saved))
+    page.wait_for_function('programStatus.textContent.includes("已导入")')
+    page.locator("#programOutline button").last.click()
+    assert box.get_by_label("有符号步长").input_value() == "-0.1"
+    page.locator("#programNew").click()
+    page.locator("#acceptAction").click()
+    page.wait_for_function('!document.querySelector("#programOutline button")')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ws", default="ws://127.0.0.1:8766")
@@ -49,6 +105,7 @@ def main():
             model = page.locator('#viewerStage').bounding_box()
             assert model['x'] + model['width'] <= target['x'] and target['y'] + target['height'] < 1000
             page.locator('[data-view-target="programs"]').click()
+            check_joint_steps(page, prefix)
             page.locator("#programName").fill(prefix)
             page.locator("#programAdd").click()
             page.locator("#programSteps input[type=number]").fill("5")
@@ -83,7 +140,8 @@ def main():
             assert page.evaluate("lastState.execution.stop_confirmed")
             page.locator('[data-view-target="records"]').click()
             page.locator("#historyRefresh").click()
-            page.wait_for_function('document.getElementById("historyList").children.length>0')
+            # 初始说明段落也是子元素，等本次记录真正从控制器返回。
+            page.locator("#historyList strong").filter(has_text=prefix).first.wait_for()
             assert prefix in page.locator("#historyList").inner_text()
             page.locator("#historyList button").filter(has_text="详情").first.click()
             page.wait_for_function(
@@ -129,7 +187,7 @@ def main():
             assert page.locator(".point-card").first.get_attribute("data-point-id") == identity
             with page.expect_download() as download:
                 page.locator("#exportPoints").click()
-            data = json.loads(Path(download.value.path()).read_text())
+            data = json.loads(Path(download.value.path()).read_text(encoding="utf-8"))
             assert any(p["id"] == identity and p["note"] == "保存备注" for p in data["points"])
             assert (
                 next(p for p in data["points"] if p["id"] == identity)["values"]

@@ -16,6 +16,122 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
+def check_feedback_layout(page):
+    """A stale manual error or a moving bit must not move the next click."""
+    for width, height in ((1536, 930), (1120, 800), (915, 820), (390, 844)):
+        page.set_viewport_size(dict(width=width, height=height))
+        result = page.evaluate("""() => {
+          const $ = id => document.getElementById(id);
+          const state = {...fake, hardware_type:'real', controller_instance_id:'layout-check',
+            cable_profile:{name:'test',j2:true,backlash:false},
+            task:{...fake.task,task_id:9,status:2,arrival_state:'reached'},
+            motor_in_motion:[false,false,true,false,false,false]};
+          const coords = () => [...document.querySelectorAll(
+            '#globalStop,#powerActions button,[data-step-axis],#teachTab-step,#inspectNotice'
+          )].flatMap(x=>{const r=x.getBoundingClientRect();return [r.left,r.top,r.width,r.height]});
+          const failure = {run_id:'previous-'+innerWidth,mode:'manual',name:'有限步进',
+            status:'FAILED',message:'等待控制器确认静止并就绪'};
+          handleMessage(state);
+          const start=coords();
+          for (let i=0;i<16;i++) {
+            const moving=!!(i%2);
+            handleMessage({...state, robot_state:moving?'RUNNING':'READY',
+              in_motion:[false,false,moving,false,false,false],
+              execution:i%4===0 ? {...failure,status:'SUCCEEDED',message:''} : failure});
+            const after=coords();
+            if (start.some((v,j)=>Math.abs(v-after[j])>.1)) return ['button moved',i,start,after];
+            if (document.querySelector('[data-step-axis]').disabled !== moving) return ['gate',i];
+            if (moving && !$('operatorHint').textContent.includes('J3')) return ['reason',i];
+            if ($('globalStop').disabled || !document.querySelector('.execution-bar').hidden)
+              return ['stop or banner',i];
+          }
+          if ($('manualNotice').hidden || !$('manualNotice').textContent.includes('上次步进'))
+            return ['missing failure'];
+          $('dismissManual').click();
+          handleMessage({...state,execution:failure});
+          if (!$('manualNotice').hidden) return ['dismissed error reappeared'];
+          handleMessage({...state,execution:{...failure,run_id:'new'}});
+          if ($('manualNotice').hidden) return ['new failure missing'];
+          handleMessage({...state,execution:{...failure,stop_unconfirmed:true}});
+          if (document.querySelector('.execution-bar').hidden || $('globalStop').disabled ||
+              !document.querySelector('[data-step-axis]').disabled) return ['unconfirmed stop'];
+          handleMessage(fake);
+          return document.documentElement.scrollWidth>innerWidth ? ['overflow'] : [];
+        }""")
+        assert result == [], (width, result)
+    page.set_viewport_size(dict(width=1440, height=1000))
+
+
+def check_step_click(page, sent, socket):
+    """Hold the ACK between two feedback frames and check every part of a real click."""
+    page.set_viewport_size(dict(width=1699, height=888))
+    page.evaluate("""() => {
+      window.originalStepFixture = fake;
+      fake = {...fake, hardware_type:'real', controller_instance_id:'click-test',
+        cable_profile:{name:'test',j2:true,backlash:false}, current_joint_angles:[0,0,0,0,0,0],
+        task:{...fake.task, task_id:29, status:2, arrival_state:'reached'},
+        execution:{run_id:'prior',mode:'manual',name:'有限步进',status:'SUCCEEDED'}};
+      handleMessage(fake);
+    }""")
+    page.locator("#stepDelta").fill("60")
+    button = page.get_by_role("button", name="J2 增加一步")
+    button.scroll_into_view_if_needed()
+    box = button.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    def layout():
+        return page.evaluate("""() => {
+          const boxes = [...document.querySelectorAll(
+            '.command-dock,#viewContent,.teach-controls,.viewer-stage,#globalStop,[data-step-axis]'
+          )].map(el => {
+            const {left,top,width,height}=el.getBoundingClientRect();
+            return [left,top,width,height];
+          });
+          return [scrollY, document.getElementById('teach-step').scrollTop, ...boxes];
+        }""")
+
+    initial = layout()
+    count = len(sent)
+    page.mouse.down()
+    assert layout() == initial, "press moved the step button"
+    page.mouse.up()
+    page.wait_for_function("pending.size===1")
+    assert layout() == initial, "submission moved the workbench"
+    assert len(sent) == count + 1 and sent[-1]["cmd"] == "step_move"
+    request = sent[-1]
+    assert request["params"]["delta"] == 60 and request["params"]["axis"] == 1
+    socket.send(json.dumps(dict(type="rsp", msg_id=request["msg_id"], code=0, ms="ok",
+                                data=dict(step_id="j2", run_id="new-step"))))
+    page.wait_for_function("pending.size===0")
+    # The preceding task still reports READY until the next controller frame.
+    assert button.is_disabled() and layout() == initial, "ACK moved the workbench"
+    for phase in ("tracking", "settling", "reached", "done"):
+        page.evaluate("""phase => {
+          const running = phase==='tracking' || phase==='settling';
+          fake.robot_state = running ? 'RUNNING' : 'READY';
+          fake.task = {...fake.task,task_id:30,status:running?1:2,arrival_state:running?phase:'reached',
+            target_joint_angles_deg:[0,60,0,0,0,0],error_joint_angles_deg:[0,running?0.1:0,0,0,0,0]};
+          fake.execution = {...fake.execution,run_id:'new-step',status:phase==='done'?'SUCCEEDED':'RUNNING'};
+          handleMessage(fake);
+        }""", phase)
+        assert button.is_disabled() == (phase != "done")
+        assert layout() == initial, phase
+    assert len(sent) == count + 1
+    # A newer page may be available while a controller connection remains open.
+    hint = page.locator("#pageUpdate")
+    assert hint.is_hidden()
+    updated = page.content().replace("assets/pendant.css?v=", "assets/pendant.css?v=next-")
+    page.route("**/control.html", lambda route: route.fulfill(content_type="text/html", body=updated))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    hint.wait_for(state="visible")
+    page.unroute("**/control.html")
+    assert layout() == initial and page.locator("#stepDelta").input_value() == "60"
+    assert len(sent) == count + 1
+    page.locator("#stepDelta").fill("1")
+    page.evaluate("fake=originalStepFixture;delete window.originalStepFixture;handleMessage(fake)")
+    page.set_viewport_size(dict(width=1440, height=1000))
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     server = ThreadingHTTPServer(
@@ -50,6 +166,7 @@ def main():
                 '!document.querySelector("[data-step-axis]").disabled'
             )
             assert "0.20" in page.locator('[data-step-feedback="1"]').inner_text()
+            check_feedback_layout(page)
             checked = page.evaluate("""() => {
               const bounds = [[-181,181],[-101.7,101.7],[-172.2,172.2],[-61,61],[-121,121],[-181,181]];
               fake.model = {hold_tolerance_deg: 0.5, joint_roundoff_deg: 0.0000000573,
@@ -64,6 +181,7 @@ def main():
             }""")
             assert checked == [-172.2, 17]
             assert not any(row["cmd"] in ("move", "motor_move", "step_move") for row in sent)
+            check_step_click(page, sent, sockets[0])
             for confirmed in (False, True):
                 page.locator("#globalStop").click()
                 page.wait_for_function("pending.size===1")
@@ -200,7 +318,7 @@ def main():
         server.shutdown()
         server.server_close()
     print(
-        "PASS three-space step requests / busy-read-only-owner-stale gates / program selection, precision, reorder, nested steps and validation"
+        "PASS step press/ACK/motion/arrival layout, three-space steps, gates, program editing and validation"
     )
 
 

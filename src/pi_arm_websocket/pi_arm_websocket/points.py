@@ -228,7 +228,7 @@ def dispatch_points(bridge, command, params):
     if source == 'feedback':
         if (state is None or state.state == state.DISCONNECTED or 'values' in params or
                 not observed['valid'] or not hardware.calibrated or
-                state.task.status == 1 or hardware.axis_test_active or hardware.motion_stop_pending or
+                state.task.status == 1 or hardware.axis_test_active or getattr(hardware, "torque_active", False) or hardware.motion_stop_pending or
                 hardware.motion_stop_failed or len(hardware.motor_moving) != 6 or any(hardware.motor_moving) or
                 any(hardware.motor_errors) or any(hardware.motor_error_codes)):
             raise ProtocolError(CODE_STATE_UNAVAILABLE, '示教记录要求新鲜、有效且静止的反馈；停止后再记录，不接收客户端替代角度')

@@ -46,29 +46,44 @@ async def main(url):
                 can_id, length, data = struct.unpack('=IB3x8s', raw)
                 frames.append((can_id-0x140, data))
 
+        async def check_hold(start):
+            # The emulator replies with temperature 25 in byte 1. Only requests have zero.
+            ready = await until(lambda m: m.get('robot_state') == 'READY')
+            assert not ready['motion_stop_pending'] and not ready['motion_stop_failed']
+            assert all(ready['motor_enabled']) and all(ready['motor_fresh'])
+            targets = {i: struct.unpack_from('<i', data, 4)[0] for i, data in frames[start:]
+                       if data[:2] == b'\xa4\x00'}
+            assert set(targets) == set(range(1, 7)), targets
+            at_rest = len(frames)
+            await asyncio.sleep(.2)
+            assert not any(data[0] == 0x81 for _, data in frames), 'position hold was released'
+            assert not any(data[:2] == b'\xa4\x00' for _, data in frames[at_rest:]), 'stale position write'
+            state = await until(lambda m: m.get('type') == 'state' and m.get('robot_state') == 'READY')
+            assert set(state['motor_ids']) == set(targets)
+            for motor, angle in zip(state['motor_ids'], state['raw_protocol_positions_deg'], strict=True):
+                assert abs(targets[motor] - angle * 100) < .51, (motor, angle, targets[motor])
+
         task = asyncio.create_task(capture())
         try:
             accepted = await command('motor_move', {'joint_id': 1, 'target_angle': .2, 'max_speed': .2})
             task_id = accepted['data']['task_id']
             result = await until(lambda m: m.get('task', {}).get('task_id') == task_id and m['task']['status'] in (2, 3, 4))
             assert result['task']['status'] == 2, result['task']
-            await until(lambda m: m.get('robot_state') == 'READY')
-            assert any(data[0] == 0xa4 and data[1] == 0 for _, data in frames)
-            assert {i for i, data in frames if data[0] == 0x81} == set(range(1, 7))
-            print('PASS normal DirectMove terminal result and six-motor stop ACK', flush=True)
+            await check_hold(0)
+            print('PASS DirectMove retains the final six-motor position target', flush=True)
             frames.clear()
             accepted = await command('motor_move', {'joint_id': 1, 'target_angle': 2.0, 'max_speed': .2})
             task_id = accepted['data']['task_id']
             await until(lambda m: m.get('task', {}).get('task_id') == task_id and m['task']['status'] == 1)
             await asyncio.sleep(.3)
+            assert any(data[:2] == b'\xa4\x00' for _, data in frames), 'motion must already be on the bus'
+            start = len(frames)
             stopped = await command('stop_motion')
+            assert stopped['data']['stop_confirmed'] and not stopped['data']['stop_unconfirmed'], stopped
             result = await until(lambda m: m.get('task', {}).get('task_id') == task_id and m['task']['status'] in (3, 4))
-            await until(lambda m: m.get('robot_state') == 'READY')
-            assert any(data[0] == 0xa4 and data[1] == 0 for _, data in frames), 'must stop an already transmitted motion'
-            first_stop = next(n for n, (_, data) in enumerate(frames) if data[0] == 0x81)
-            assert not any(data[0] == 0xa4 and data[1] == 0 for _, data in frames[first_stop+1:])
-            assert {i for i, data in frames if data[0] == 0x81} == set(range(1, 7))
-            print('PASS stop_motion through gateway/manager/JTC: no A4 after STOP', stopped, result['task'], flush=True)
+            assert result['task']['status'] == 3, result['task']
+            await check_hold(start)
+            print('PASS stop_motion holds all six positions without stale writes', flush=True)
         finally:
             task.cancel()
             try:

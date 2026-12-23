@@ -1,5 +1,7 @@
+import asyncio
 import itertools
 import json
+from unittest.mock import AsyncMock
 
 from pi_arm_interfaces.msg import RobotState
 from pi_arm_websocket.gateway import WebSocketGateway
@@ -15,6 +17,46 @@ class _Bridge:
 
     def state_snapshot(self):
         return self._state
+
+
+def test_blocked_state_send_does_not_queue_history_or_stall_other_clients():
+    async def check():
+        gateway = WebSocketGateway(_Bridge(None))
+        release = asyncio.Event()
+        slow, fast = AsyncMock(), AsyncMock()
+
+        async def blocked(_):
+            await release.wait()
+
+        slow.send.side_effect = blocked
+        gateway.clients.update((slow, fast))
+        for payload in ('one', 'two', 'three'):
+            gateway._publish_state(payload)
+            await gateway._state_writers[fast]
+        assert [call.args[0] for call in fast.send.await_args_list] == ['one', 'two', 'three']
+        slow.send.assert_awaited_once_with('one')
+        release.set()
+        await gateway._state_writers[slow]
+        gateway._publish_state('four')
+        await asyncio.gather(*gateway._state_writers.values())
+        assert [call.args[0] for call in slow.send.await_args_list] == ['one', 'four']
+        assert not gateway._state_writers
+
+    asyncio.run(check())
+
+
+def test_pretension_uses_physical_drum_radii_for_both_wrist_layouts():
+    state = RobotState()
+    state.hardware.motor_amps_per_count = 33.0 / 2048
+    assert "drums" not in robot_state_payload(state)["torque"]
+    state.hardware.cable_drum_radii_mm = [16.25, 16.25, 16.25, 14.0, 15.0, 12.25, 17.25]
+    drums = robot_state_payload(state)["torque"]["drums"]
+    assert drums[3] == {"joint": 4, "motor_id": 4, "radii_mm": [14.0]}
+    state.hardware.swap_wrist_channels = True
+    drums = robot_state_payload(state)["torque"]["drums"]
+    assert drums[3] == {"joint": 4, "motor_id": 5, "radii_mm": [15.0]}
+    assert drums[4] == {"joint": 5, "motor_id": 4, "radii_mm": [14.0]}
+    assert drums[5] == {"joint": 6, "motor_id": 6, "radii_mm": [12.25, 17.25]}
 
 
 def test_state_payload_separates_joint_and_motor_enabled_fields():

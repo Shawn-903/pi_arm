@@ -116,6 +116,33 @@ def robot_state_payload(state: RobotState | None) -> dict[str, Any]:
         "status": hardware.axis_test_status if hardware else "state unavailable",
     }
     body["protocol_angle_ratios"] = list(hardware.protocol_angle_ratios) if hardware else []
+    if hardware and getattr(hardware, "motor_amps_per_count", 0.0) > 0:
+        body["torque"] = {
+            "active": bool(getattr(hardware, "torque_active", False)),
+            "session_id": getattr(hardware, "torque_session_id", 0),
+            "sequence": getattr(hardware, "torque_sequence", 0),
+            "cycles": getattr(hardware, "torque_cycles", 0),
+            "status": getattr(hardware, "torque_status", ""),
+            "joint_active": bool(getattr(hardware, "joint_torque_active", False)),
+            "joint_torques_nm": list(getattr(hardware, "joint_torques_nm", ())),
+            "targets_raw": list(getattr(hardware, "torque_targets_raw", ())),
+            "motor_id": hardware.torque_motor_id,
+            "streaming": hardware.torque_streaming,
+            "target_raw": hardware.torque_target_iq_raw,
+            "amps_per_count": hardware.motor_amps_per_count,
+            "nm_per_amp": list(hardware.motor_nm_per_amp),
+            "rated_nm": list(hardware.motor_rated_nm),
+            "peak_nm": list(hardware.motor_peak_nm),
+            "iq_raw": list(hardware.motor_iq_raw),
+        }
+        # Physical drums stay with the CAN motor even when J4 and J5 swap.
+        radii = list(getattr(hardware, "cable_drum_radii_mm", ()))
+        if len(radii) == 7 and all(math.isfinite(r) and r > 0 for r in radii):
+            by_joint = (1, 2, 3, 5, 4, 6) if hardware.swap_wrist_channels else (1, 2, 3, 4, 5, 6)
+            body["torque"]["drums"] = [
+                {"joint": joint, "motor_id": motor, "radii_mm": radii[5:] if motor == 6 else [radii[motor - 1]]}
+                for joint, motor in enumerate(by_joint, start=1)
+            ]
     body["motor_directions"] = list(hardware.motor_directions) if hardware else []
     body["teaching_active"] = bool(hardware and hardware.teaching_active)
     body["motion_stop_pending"] = bool(hardware and hardware.motion_stop_pending)
