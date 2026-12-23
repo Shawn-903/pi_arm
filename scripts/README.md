@@ -39,6 +39,18 @@ python3 scripts/torque_log.py analyze "$file" --start 5 --end 15
 
 配置物理 CAN 前，先安装板卡驱动和设备树配置，确认系统已识别目标接口。
 
+## 测试选择
+
+每次只选择覆盖改动的入口。相同代码、环境和测试集已有通过结果时不重复执行。全量 colcon 已运行各包注册的 Python 测试，勿再遍历整个 src 运行 pytest。统计时区分 CTest 入口和入口内的单测，避免重复计数。独立脚本（如历史维护）按变更单独运行。
+
+- 配置和启动文件验证实际解析结果、话题指向与隔离。避免依赖局部变量名、空格和源码片段计数。
+- 界面布局、不同视口和 RViz 仅在相应功能或共用显示逻辑变更时复测。控制逻辑变动保留相关的到位、限位、停止、去重与丢帧验证。
+- [实机历史维护](../docs/execution.md#实机运行记录保留与恢复)使用临时库覆盖过期边界、保护名单、备份恢复、并发跳过、事务回滚和备份轮换。Linux 在仓库根目录执行下列命令。
+
+```bash
+PYTHONPATH="src/pi_arm_tasks:src/pi_arm_websocket:$PYTHONPATH" python3 -B scripts/test_maintain_history.py
+```
+
 ## 包测试
 
 构建后加载目标工作区环境：
@@ -67,7 +79,7 @@ colcon test --packages-select pi_arm_hardware --ctest-args -R '^test_motion_writ
 | manager 到位、停止或取消 | [manager 测试目录](../src/pi_arm_manager/test/) 中对应单测；涉及编排、Action 或并发时加 `test_arrival_integration.py` |
 | manager 工作线程、租约或退出顺序 | `test_manager_shutdown.py` 的相关场景；共享动作收尾发生变化时加 `test_arrival_integration.py` |
 | 硬件写入许可、租约或停止保持 | 对应 `test_motion_write_gate` / `test_backend`；涉及真实后端控制链时加 `test_motion_safety_vcan.py` |
-| backend 或硬件插件停用、退出、资源释放 | `test_backend_lifecycle_vcan.py`，覆盖真实插件生命周期、租约门禁和 SocketCAN 资源；按影响补对应停止/断连回归 |
+| backend 或硬件插件停用、退出、资源释放 | `test_backend_lifecycle_vcan.py`，覆盖插件生命周期、租约门禁和 SocketCAN 资源。暂停读取时检查无旧帧重复发布，丢失保持应答时检查周期读取的时间戳继续前进；按影响补对应停止/断连回归 |
 | 硬件插件初始化配置 | `test_system_configuration`，使用 mock 检查关节数量、有效配置导出和非法参数 |
 | CAN 断线重连、接口迟到或重建 | `test_can_recovery_vcan.py`，验证反馈恢复、旧授权失效和停止未确认状态保留 |
 | 反馈解码或运动状态判定 | 对应 CAN 单测 / `test_motion_detector`；涉及后端反馈链时加 `test_motion_feedback_vcan.py` |

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 
-import ast
+import runpy
 import subprocess
 import sys
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -41,26 +44,30 @@ class VisualizerAssetsTest(unittest.TestCase):
             self.assertAlmostEqual(float(limit.attrib["lower"]), lower)
             self.assertAlmostEqual(float(limit.attrib["upper"]), upper)
 
-    def test_launch_is_parseable_and_isolates_gui_description(self) -> None:
-        launch_text = (
-            PACKAGE_ROOT / "launch" / "output_shaft_visualizer.launch.py"
-        ).read_text(encoding="utf-8")
-        ast.parse(launch_text)
-        self.assertIn("generate_output_shaft_urdf.py", launch_text)
-        self.assertIn("gui_description", launch_text)
-        self.assertIn("/pi_arm/output_shaft_robot_description", launch_text)
-        self.assertIn("/pi_arm/model_output_shaft_states", launch_text)
-        self.assertIn('DeclareLaunchArgument("use_gui"', launch_text)
-        self.assertNotIn("controller_manager", launch_text)
-        self.assertNotIn("pi_arm_can", launch_text)
+    def test_gui_and_rviz_use_separate_models(self):
+        from launch import LaunchContext
+        from launch_ros.actions import Node
 
-    def test_rviz_opens_with_base_link_and_robot_model(self) -> None:
-        rviz_text = (
-            PACKAGE_ROOT / "config" / "output_shaft_visualizer.rviz"
-        ).read_text(encoding="utf-8")
-        self.assertIn("Fixed Frame: base_link", rviz_text)
-        self.assertIn("rviz_default_plugins/RobotModel", rviz_text)
-        self.assertIn("Value: /robot_description", rviz_text)
+        launch = PACKAGE_ROOT / "launch/output_shaft_visualizer.launch.py"
+        with patch("launch_ros.actions.Node", wraps=Node) as nodes:
+            runpy.run_path(str(launch))["generate_launch_description"]()
+        configs = [call.kwargs for call in nodes.call_args_list]
+        self.assertFalse({"controller_manager", "pi_arm_can"} & {n["package"] for n in configs})
+        gui = [n for n in configs if ("/robot_description", "/pi_arm/output_shaft_robot_description")
+               in n.get("remappings", [])]
+        self.assertEqual(sorted(n["executable"] for n in gui),
+                         ["joint_state_publisher_gui", "robot_state_publisher"])
+        context = LaunchContext()
+        context.launch_configurations.update(use_gui="false", output_shaft_topic="/isolated")
+        for node in gui:
+            self.assertFalse(node["condition"].evaluate(context))
+            self.assertEqual(dict(node["remappings"])["/joint_states"].perform(context), "/isolated")
+
+        path = PACKAGE_ROOT / "config/output_shaft_visualizer.rviz"
+        view = yaml.safe_load(path.read_text(encoding="utf-8"))["Visualization Manager"]
+        self.assertEqual(view["Global Options"]["Fixed Frame"], "base_link")
+        model = next(d for d in view["Displays"] if d["Class"] == "rviz_default_plugins/RobotModel")
+        self.assertEqual(model["Description Topic"]["Value"], "/robot_description")
 
 
 if __name__ == "__main__":

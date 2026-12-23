@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -93,6 +94,22 @@ void run(const char * urdf_path)
     else if (operation == "activate") {require_success(system.on_activate(state));}
     else if (operation == "arm") {success = arm(true, false);}
     else if (operation == "hold") {success = arm(false, true);}
+    else if (operation == "read_once") {
+      success = system.read(rclcpp::Time(0), rclcpp::Duration(0, 20000000)) ==
+        hardware_interface::return_type::OK;
+    }
+    else if (operation == "hold_with_feedback") {
+      // 模拟 ros2_control 的周期读，保持服务等待应答时控制循环仍应读到反馈。
+      auto pending = std::async(std::launch::async, [&]() {return arm(false, true);});
+      while (pending.wait_for(20ms) != std::future_status::ready) {
+        if (system.read(rclcpp::Time(0), rclcpp::Duration(0, 20000000)) !=
+          hardware_interface::return_type::OK)
+        {
+          throw std::runtime_error("read failed during hold");
+        }
+      }
+      success = pending.get();
+    }
     else {throw std::runtime_error("unknown lifecycle operation");}
     std::cout << "ok=" << success << " can_sockets=" << can_sockets() << std::endl;
   }

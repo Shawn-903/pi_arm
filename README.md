@@ -144,7 +144,7 @@ ros2 topic echo /pi_arm/state --once
 
 ## 备份与恢复
 
-当前发布版本为 `V0.72`。项目使用 `main` 和工作分支 `refactor/code-organization`。版本规则及更新记录见[版本管理](docs/versioning.md)。
+当前发布版本为 `V0.73`。项目使用 `main` 和工作分支 `refactor/code-organization`。版本规则及更新记录见[版本管理](docs/versioning.md)。
 
 历史重复定位测试 1.0 的恢复标签为 `repeatability-v1.0`（`95b65be`），本轮重构前基线为 `baseline/pre-refactor-20261116`（`7010186`）。
 
@@ -171,7 +171,7 @@ git worktree add --detach ../pi_arm-V0.5 V0.5
 | 源码、配置、接受的标定 | Git；标定数据与 `.cable.yaml` 必须配套 |
 | 软件零点 | 默认备份并还原 `~/.local/share/pi_arm/software-zero-can0.yaml`。启动后核对六轴反馈与实物姿态 |
 | 点位库 | 默认 `~/.local/share/pi_arm/points-real.json` / `points-mock.json`；网页导出备份，停止服务后恢复到相应 `points_file` |
-| 重复测试记录 | 当前浏览器内存；关闭、刷新或新测试前导出 JSON/CSV |
+| 实机运行与重复测试记录 | 树莓派 `~/.local/share/pi_arm/execution-real.sqlite3` 持久保存。普通手动成功保留 7 天，其余普通手动记录 30 天，普通 SDK 和程序记录 90 天。实验、重复定位和停止未确认记录长期保留。详见[保留、自动维护与恢复](docs/execution.md#实机运行记录保留与恢复) |
 | ROM 零点、绳索张紧状态 | 记录实物状态，恢复时在现场核对 |
 | `build/`、`install/`、`log/`、`web/model/` | 本机构建产物，停机后按需清理和重建 |
 

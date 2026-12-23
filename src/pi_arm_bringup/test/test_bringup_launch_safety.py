@@ -1,43 +1,30 @@
-#!/usr/bin/env python3
+"""Resolve both model topics without launching any ROS process."""
 
-import ast
-import unittest
 from pathlib import Path
-
-
-LAUNCH_PATH = (
-    Path(__file__).resolve().parents[1] / "launch" / "bringup.launch.py"
-)
+import runpy
+import unittest
+from unittest.mock import patch
 
 
 class BringupLaunchSafetyTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.source = LAUNCH_PATH.read_text(encoding="utf-8")
-        self.tree = ast.parse(self.source)
+    def test_model_topic_is_shared_only_by_matching_backend_and_interface(self):
+        from launch import LaunchContext
+        from launch_ros.actions import Node
 
-    def test_control_description_topic_is_scoped_by_backend_and_interface(self) -> None:
-        assignment = next(
-            node
-            for node in ast.walk(self.tree)
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name)
-                and target.id == "controller_robot_description_topic"
-                for target in node.targets
-            )
-        )
-        text = ast.unparse(assignment.value)
-        self.assertIn("PathJoinSubstitution", text)
-        self.assertIn("hardware_type", text)
-        self.assertIn("can_interface", text)
-        self.assertIn("/pi_arm/controller_robot_description", text)
-
-    def test_publisher_and_controller_use_the_same_dedicated_topic(self) -> None:
-        remap_count = self.source.count(
-            '("robot_description", controller_robot_description_topic)'
-        )
-        self.assertEqual(remap_count, 2)
-        self.assertNotIn('("~/robot_description", "/robot_description")', self.source)
+        launch = Path(__file__).resolve().parents[1] / "launch/bringup.launch.py"
+        with patch("launch_ros.actions.Node", wraps=Node) as nodes:
+            runpy.run_path(str(launch))["generate_launch_description"]()
+        endpoints = {"robot_state_publisher", "ros2_control_node"}
+        targets = {
+            call.kwargs["executable"]: dict(call.kwargs["remappings"])["robot_description"]
+            for call in nodes.call_args_list if call.kwargs["executable"] in endpoints
+        }
+        self.assertEqual(set(targets), endpoints)
+        context = LaunchContext()
+        for backend, interface in (("real", "can0"), ("real", "vcan0"), ("mock", "can0")):
+            context.launch_configurations.update(hardware_type=backend, can_interface=interface)
+            expected = f"/pi_arm/controller_robot_description/{backend}/{interface}"
+            self.assertEqual([target.perform(context) for target in targets.values()], [expected, expected])
 
 
 if __name__ == "__main__":

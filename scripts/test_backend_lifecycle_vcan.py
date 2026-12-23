@@ -96,17 +96,22 @@ def check_feedback_during_hold(probe, emulator):
     spin.start()
     try:
         deadline = time.monotonic() + 4
-        while not samples and time.monotonic() < deadline:
-            time.sleep(.02)
-        assert samples, 'no hardware telemetry before hold'
+        while len(samples) < 3 and time.monotonic() < deadline:
+            command(probe, 'read_once')
+            time.sleep(.04)
+        assert len(samples) >= 3, 'no hardware telemetry after fresh reads'
+        time.sleep(.12)  # 先排空已在传输的反馈。
+        mark = len(samples)
+        time.sleep(.35)
+        assert len(samples) == mark, 'stale sample repeated while read loop was paused'
         emulator.drop_position_ack = {6}
         start = time.monotonic()
-        command(probe, 'hold', ok=False)
+        command(probe, 'hold_with_feedback', ok=False)
         end = time.monotonic()
         during = [stamp for received, *stamp in list(samples) if start + .1 < received < end - .1]
         assert len(during) >= 2, 'waiting for the hold ACK blocked hardware feedback'
-        # The lifecycle probe pauses read() while waiting for stdin and service replies.
-        assert all(stamp == during[0] for stamp in during), 'republished samples acquired a new timestamp'
+        assert all(a < b for a, b in zip(during, during[1:])), 'hardware timestamps did not advance'
+        print(f'PASS hold feedback: {len(during)} distinct samples during lost ACK', flush=True)
     finally:
         emulator.drop_position_ack = set()
         done.set()

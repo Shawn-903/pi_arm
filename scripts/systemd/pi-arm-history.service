@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up and trim completed Pi Arm hardware history
+ConditionPathExists=%h/.local/share/pi_arm/execution-real.sqlite3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/pi_arm/scripts/maintain_history.py --apply
+SuccessExitStatus=75
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+TimeoutStartSec=5min
