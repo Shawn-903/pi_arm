@@ -3,14 +3,16 @@
 在仓库根目录运行，依赖 Python 3.10 及以上、NumPy、PyYAML。程序只读文件，结果以 JSON 写到标准输出，无网络、ROS 或控制接口。所有角度均按[姿态约定](../../README.md#姿态约定)，J3、J4、J5 为复合总角。实验数据、标定和零点按[备份与恢复](../../README.md#备份与恢复)分开保管。
 
 ```bash
-python3 -B -m unittest scripts.arm_id.test_arm_id
+python3 -B -m unittest discover -s scripts/arm_id -t .
 python3 -B -m scripts.arm_id --cable can0.yaml static holds.json --verify
 python3 -B -m scripts.arm_id --cable can0.yaml static sweep.json --sweep 4 --next-run validation.json
+python3 -B -m scripts.arm_id --cable can0.yaml holding train.json --joint 5 --test validation.json
 python3 -B -m scripts.arm_id --cable can0.yaml quasistatic --train j2.json j3.json j4.json j5.json j6.json --test v236.json v236.json v4.json v5.json v236.json
 python3 -B -m scripts.arm_id --cable can0.yaml transient R01/raw.csv --setup J1_restored --joint 1 --train 5 6 --test 7 8
 python3 -B -m scripts.arm_id --cable can0.yaml dynamics trajectories.json
 python3 -B -m scripts.arm_id --cable can0.yaml wrist pairs.json
 python3 -B -m scripts.arm_id --cable can0.yaml endpoint tracker.json
+python3 -B -m scripts.arm_id --cable can0.yaml accuracy paired.json
 ```
 
 选择与采集时相同的绳路文件。仅支持 v3/v4、CAN4 驱动 J5、CAN5 驱动 J4 的当前拓扑。电机方向和协议角比例来自本版本 URDF。实机运行期间的零点、绳路、工具、负载、预紧和 J1 装配须分别记录。J1 已固定且脱索取 `setup=J1_detached`，J1 复原取 `J1_restored`。两组独立分析，脱索时排除 CAN1，固定 J1 坐标为零。
@@ -25,6 +27,15 @@ python3 -B -m scripts.arm_id --cable can0.yaml endpoint tracker.json
 - 若验收时同步统计原始帧，可按关节号字符串提供 `fixed_current_models`（can、angle 和 direction 两套系数）以及 `raw_current_scores`（两套模型各含 frames、rmse_A、p95_A 和 bias_A）。程序核对通道、系数和入选区间帧数，列为 `recorded_frame_scores`。每帧使用反馈角、方向及当帧电流，误差为预测减反馈。分箱中位数无法重建逐帧误差。
 - 单独使用 `--historical-j1 raw.csv` 可复算旧装配、指定速度 20°/s 的 J1 扫描，需同目录 `run.json`。仅取 J2 为 90°、J1 在 [15°,135°) 的第 5～8 段。前两段训练，后两段检验。此对照与脱索实验分开。
 - `design` 输出离线候选点。预先指定 4 对镜像验证点，再从独立候选中按信息矩阵行列式增益选取 16 个训练点。验证点含一对内部姿态，另三对覆盖正负两侧。J1 固定时，J2 至 J6 的目标最大绝对值依次为 54°、56°、46°、41°、56°，连同双向接近点为 60°、60°、50°、45°、60°。J1 复原后其目标和接近范围分别为 ±56° 和 ±60°。只核对 URDF 包围盒、SRDF 排除项与每个点附近的局部接近段。未核对点间路径、真实绳路或环境。它不提供可执行轨迹，单关节可达不保证组合可达。
+
+## 从上一停靠点预测下一点
+
+`holding` 使用两组时间不重叠的静态记录，对 J2～J6 的单轴运动分别分析。拟合输入为目标总角和最后一段的方向，输出是停稳后的 CAN2～CAN6 电流。按角度、加入方向、再加入方向与角度的乘积三种模型比较。仅用训练文件估计参数。检查 `later_session` 和 `same_background` 是否均为真。若测试记录更早或其他轴的角度不同，分开解释为历史复算或跨姿态检验。
+
+- `all_test` 使用全部可比终点。`one_step` 只评估相邻两步都沿同一关节运动且停靠窗口都合格的终点。不跨缺测、换轴和会话分段。无连续点时不输出此项。
+- `active_can` 按绳路导数确定这段需要转动的电机。`previous` 直接沿用上一点的电流，`frozen` 仅按角度和方向预测，`passive_previous` 对理论上不转的电机沿用上一点。`residual` 将上一点实测与预测之差叠加到本次预测，`passive_residual` 只对理论上不转的电机叠加。所有方案用同一批终点评分。
+- `active_rmse_A` 只汇总需要转动的电机。`combined_rmse_Nm` 在所有入选终点和 J2～J6 上等权计算，使用目标姿态下的理想绳路和名义输出轴力矩系数。各轴分数见 `ideal_cable_Nm`。二者的单位和汇总范围不同。
+- `train_pairs`、`test_pairs` 按相同目标配对。分别取两侧接近后各通道的电流中位数再投影，给出均值与半差（增角减去减角后除以二）。共同偏置、摩擦和绳路误差仍可能存在。不能据此直接确定重力、回差角或实际末端偏差。
 
 ## 动力学
 
@@ -48,3 +59,15 @@ python3 -B -m scripts.arm_id --cable can0.yaml endpoint tracker.json
 - `endpoint` 输入见 [synthetic_tracker](validation.py)，实测用 `source=tracker`。将事先独立配准到 `base_link` 的靶心 `marker_base_mm` 与目标角 `target_deg` 配对。提供靶心在 tool0 下的已知偏置 `marker_tool0_mm`。靶心在末轴轴线上时单点位置无法观测 J6。相同姿态的重复测量整组留出。可选的六轴 `predicted_load_nm` 需在运动前可得。比较关节常偏、常偏加负载项的留出位置误差。回放假定小修正附近的误差保持不变，实际改善要用新的外部测量复核。
 - 轴上单靶且 J1 固定时，可在顶层设 `"fit_joints": [2,3,4,5]`。复原后可加入 1。省略时拟合所有可动关节，秩不足时不做回放。若每条样本提供末段起点 `approach_from_deg`，要求同一 `pose_id`、同一目标、各轴接近方向相反的样本成对出现。`approach_separation` 直接统计两组实测靶心均值之间的距离。另用接近方向符号拟合关节偏差，分别比较有无负载项的结果。参数按常偏、可选负载、可选方向分块，每块按 `fit_joints` 排列。修正导致接近方向改变时，方向模型跳过该组回放。
 - `--verify` 运行人工生成的回归、秩和跟踪仪算例。用同一模型合成并拟合只检查数值实现。另有点质量加速度差分、虚功和靶点雅可比单测。程序不会把合成数据或离线回放标记为实机验证通过。
+
+## 末端精度实测对照
+
+`accuracy` 单独比较补偿前后两次实际测量，不重拟合模型，不平移或旋转误差。输入结构见 [paired_fixture](test_measurements.py)。所有样本使用同一配准、装配、标定、负载和靶心。每次重复都要重新接近目标，不能把一次停靠时的连续采样当作多次重复。
+
+1. 顶层记录 `source`（实测用 `tracker`）、`frame`（`base_link`）、`setup`、`registration`、`calibration`、`frozen_model`、`marker_tool0_mm`。给出事先选定的训练和验证关节角数组 `train_deg` 与 `test_deg`。保留配准和冻结模型的原始记录，便于核对。
+2. `poses` 每个验证目标一项，含 `target_deg`、事先指定的三维靶心目标 `target_base_mm` 与 `pairs`。每对记录相同的接近起点 `approach_from_deg`。补偿前关节指令为目标角，补偿后为 `corrected_deg`。两次必须保持相同的接近方向。
+3. 每对的 `before` 和 `after` 分别含唯一读数标识 `reading_id` 及实测坐标 `marker_base_mm`。每个目标有两个相反的接近方向，两侧重复数相同，各点次数相同。漏点、重复使用标识或混入训练目标会拒绝计算。
+
+位置误差的均方等于三项之和，分别是每点平均靶心偏差的均方、两方向平均靶心间距均方的四分之一、同方向重复测量相对组均值的均方。对应 `centroid`、`approach_separation`、`within_direction`。均按三维欧氏距离统计，单位 mm。每点 RMS 按 `test_deg` 顺序列出。
+
+本研究暂定至少 8 个完整留出目标，每个方向至少 3 次。补偿后总体 RMS 至少降低 20%，绝对距离 P95 和双向间距 RMS 均不得上升。检查单点和同向波动，避免总体改善掩盖局部问题。合成数据始终返回 `measured_criteria_met=false`。软件只校验所给记录与数值条件，现场独立测量和配准质量须另行核对。

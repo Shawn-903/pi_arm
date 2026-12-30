@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from . import dynamics, endpoint, history, quasistatic, static, transient
+from . import accuracy, dynamics, endpoint, history, holding, quasistatic, static, transient
 from .design import design
 from .model import Model
 from .sweep import analyze_sweep
@@ -31,6 +31,9 @@ def analyze(opt):
             model, opt.input, opt.joint, opt.train, opt.test, opt.setup)
         return result
     data = read(opt.input)
+    if opt.mode == "holding":
+        result["holding"] = holding.evaluate(model, data, read(opt.test), opt.joint)
+        return result
     if opt.mode == "static":
         result["static"] = static.compare(model, data)
         if opt.next_run and opt.sweep is None:
@@ -51,6 +54,8 @@ def analyze(opt):
         result["dynamics"] = dynamics.evaluate(model, data)
     elif opt.mode == "endpoint":
         result["endpoint"] = endpoint.evaluate(model, data)
+    elif opt.mode == "accuracy":
+        result["accuracy"] = accuracy.evaluate(model, data)
     elif opt.mode == "wrist":
         if data["source"] not in ("external", "synthetic"):
             raise ValueError("Independent bend data required")
@@ -65,6 +70,10 @@ def main(args=None):
     parser.add_argument("--cable", type=Path, required=True,
                         help="explicit cable model used in the session, v3/v4")
     subs = parser.add_subparsers(dest="mode", required=True)
+    holds = subs.add_parser("holding", allow_abbrev=False)
+    holds.add_argument("input", type=Path, help="training holds")
+    holds.add_argument("--test", type=Path, required=True, help="separate evaluation session")
+    holds.add_argument("--joint", type=int, choices=range(2, 7), required=True)
     timed = subs.add_parser("transient", allow_abbrev=False)
     timed.add_argument("input", type=Path, help="raw.csv next to run.json")
     timed.add_argument("--joint", type=int, choices=range(1, 7), required=True)
@@ -75,7 +84,7 @@ def main(args=None):
     for name in ("train", "test"):
         slow.add_argument("--"+name, nargs=5, type=Path, required=True,
                           metavar=("J2", "J3", "J4", "J5", "J6"))
-    for name in ("static", "dynamics", "endpoint", "wrist"):
+    for name in ("static", "dynamics", "endpoint", "accuracy", "wrist"):
         sub = subs.add_parser(name, allow_abbrev=False)
         sub.add_argument("input", type=Path)
         if name == "static":
