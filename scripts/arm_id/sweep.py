@@ -1,7 +1,8 @@
-"""Directional first-harmonic benchmark on matched, low-speed angular bins."""
+"""Directional benchmarks on matched, low-speed angular bins."""
 
 import numpy as np
 
+from .directional import interpolate, paired_motion
 from .fit import Fit, finite, metrics
 from .static import check_input, flags
 
@@ -111,7 +112,11 @@ def analyze_sweep(model, data, joint, validation=None):
                 or data["controller"][1] != validation["controller"][1]):
             raise ValueError("Need a subsequent bidirectional run with the same setup and posture")
         V = _features(test[2], test[3])
-        for out, measured in ((report, test[4]), (report["motor_current_A"], test[5])):
+        report["paired_motion"] = paired_motion(rows, test, np.rad2deg(model.limits[joint-1]))
+        local, owners = interpolate(rows, test[2], np.sign(test[3]))
+        supported = owners >= 0
+        for col, out in enumerate((report, report["motor_current_A"])):
+            measured = test[col+4]
             result = dict(bins=len(V), steps=np.unique(test[0]).astype(int).tolist())
             for key, k in MODELS:
                 if key not in out:
@@ -121,20 +126,34 @@ def analyze_sweep(model, data, joint, validation=None):
                 result[key]["quadrants"] = _quadrants(test[2], test[3], error)
             result["rmse_reduction_pct"] = _reduction(result)
             if "interaction" in result:
-                base, full = result["direction"], result["interaction"]
-                result["interaction_screen"] = dict(
-                    rmse_down_20pct=(base["rmse"][0] > 1e-12
-                                     and full["rmse"][0] <= .8*base["rmse"][0]),
-                    p95_lower=full["p95_abs"][0] < base["p95_abs"][0],
-                    grouped_rmse_lower=out["interaction"]["rmse"][0] < out["direction"]["rmse"][0],
-                    lower_in_four_quadrants=(len(full["quadrants"]) == 4 and all(
-                        scores["rmse"][0] < base["quadrants"][key]["rmse"][0]
-                        for key, scores in full["quadrants"].items())))
+                full = result["interaction"]
+                result["interaction_screen"] = _screen(result["direction"], full)
+                result["interaction_screen"]["grouped_rmse_lower"] = (
+                    out["interaction"]["rmse"][0] < out["direction"]["rmse"][0])
+                # Use only training bins. Keep all test bins in the comparison.
+                prediction = V @ out["interaction"]["coefficients"]
+                prediction[supported] = local[supported, col]
+                error = prediction - measured
+                hybrid = dict(interpolated_bins=int(supported.sum()),
+                              fallback_bins=int((~supported).sum()),
+                              quadrants=_quadrants(test[2], test[3], error),
+                              **metrics(error[:, None]))
+                result["local_with_fallback"] = hybrid
+                result["local_screen"] = _screen(full, hybrid)
             out["next_run"] = result
         report["next_hold_pairs"] = _hold_pairs(validation, joint, can)
         if "raw_current_scores" in validation:
             _check_recorded_scores(report["motor_current_A"], validation, joint, frames)
     return report
+
+
+def _screen(base, candidate):
+    return dict(rmse_down_20pct=(base["rmse"][0] > 1e-12
+                                 and candidate["rmse"][0] <= .8*base["rmse"][0]),
+                p95_lower=candidate["p95_abs"][0] < base["p95_abs"][0],
+                lower_in_four_quadrants=(len(candidate["quadrants"]) == 4 and all(
+                    scores["rmse"][0] < base["quadrants"][key]["rmse"][0]
+                    for key, scores in candidate["quadrants"].items())))
 
 
 def _quadrants(deg, speed, error):

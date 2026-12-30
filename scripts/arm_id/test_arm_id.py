@@ -7,6 +7,7 @@ import numpy as np
 
 from . import dynamics, endpoint, quasistatic, static, transient
 from .design import design
+from .directional import interpolate, paired_motion
 from .fit import grouped_fit
 from .geometry import separation_mm
 from .model import Model, ZERO
@@ -103,6 +104,47 @@ class Mechanics(unittest.TestCase):
             separation_mm(self.m, [np.ones(6)*9])
         with self.assertRaises(ValueError):
             self.m.transmission([0., 0., 0., np.pi, 0., 0.])
+
+
+class Directional(unittest.TestCase):
+    @staticmethod
+    def leg(step, sign, deg, bias=0., odd=3.):
+        return np.array([[step, 0, q, sign*2, q+bias+odd*sign, sign*q] for q in deg],
+                        dtype=float).T
+
+    def test_unique_local_support(self):
+        rows = np.hstack([self.leg(1, 1, [2, 4, 8, 10]), self.leg(2, 1, [9, 11]),
+                          self.leg(3, -1, [5, 3]), self.leg(4, 1, [15, 15])])
+        deg = np.array([1, 2, 3, 4, 6, 9, 15, 3, 2])
+        d = np.sign([1]*7 + [-1]*2)
+        values, steps = interpolate(rows, deg, d)
+        np.testing.assert_array_equal(steps, [-1, 1, 1, 1, -1, -1, -1, 3, -1])
+        np.testing.assert_allclose(values[steps >= 0], [[5, 2], [6, 3], [7, 4], [0, -3]])
+        self.assertTrue(np.isnan(values[steps < 0]).all())
+
+    def test_loop_integral_does_not_cross_steps(self):
+        train = np.hstack([self.leg(1, 1, [2, 4, 6]), self.leg(2, 1, [8, 10]),
+                           self.leg(3, -1, [10, 8, 6, 4, 2])])
+        test = np.hstack([self.leg(i, d, [2, 4, 6, 8, 10], bias=1., odd=-2.)
+                          for i, d in enumerate((1, -1), 1)])
+        r = paired_motion(train, test, [-10., 10.])
+        self.assertEqual(r["shared_points"], 5)
+        self.assertEqual(r["integrated_deg"], 6.)
+        self.assertEqual(r["intervals_deg"], [[2, 6], [8, 10]])
+        self.assertEqual(r["midpoint_rmse_Nm"], 1.)
+        self.assertEqual(r["half_difference_rmse_Nm"], 5.)
+        self.assertEqual(r["test"]["positive_half_difference_points"], 0)
+        self.assertAlmostEqual(r["train"]["nominal_loop_work_J"], 6*np.deg2rad(6))
+        self.assertAlmostEqual(r["test"]["nominal_loop_work_J"], -4*np.deg2rad(6))
+
+    def test_isolated_or_unpaired_angles(self):
+        train = np.hstack([self.leg(1, 1, [2, 4, 6]), self.leg(2, -1, [6])])
+        r = paired_motion(train, train, [0., 8.])
+        self.assertEqual(r["shared_points"], 1)
+        self.assertNotIn("nominal_loop_work_J", r["train"])
+        r = paired_motion(train, train[:, :3], [0., 8.])
+        self.assertEqual(r["shared_points"], 0)
+        self.assertNotIn("midpoint_rmse_Nm", r)
 
 
 class Research(unittest.TestCase):
@@ -210,7 +252,18 @@ class Research(unittest.TestCase):
         for leg in test["sweeps"]:
             for r in leg["bins"]:
                 r[15] += 1
-        current = analyze_sweep(self.m, d, 2, test)["motor_current_A"]
+        checked = analyze_sweep(self.m, d, 2, test)
+        current = checked["motor_current_A"]
+        lookup = current["next_run"]["local_with_fallback"]
+        self.assertEqual(lookup["fallback_bins"], 0)
+        self.assertAlmostEqual(lookup["rmse"][0], 33/2048)
+        self.assertAlmostEqual(checked["paired_motion"]["train"]["mean_half_difference_Nm"], 4.)
+        self.assertAlmostEqual(checked["paired_motion"]["half_difference_rmse_Nm"], 0.)
+        gap = deepcopy(d)
+        gap["sweeps"][0]["bins"].pop(2)
+        check = analyze_sweep(self.m, gap, 2, test)["motor_current_A"]["next_run"]
+        self.assertEqual(check["local_with_fallback"]["fallback_bins"], 1)
+        self.assertAlmostEqual(check["local_with_fallback"]["rmse"][0], 33/2048)
         self.assertAlmostEqual(current["next_run"]["direction"]["rmse"][0], 33/2048)
         self.assertEqual(len(current["next_run"]["interaction"]["quadrants"]), 4)
         self.assertEqual(len(analyze_sweep(self.m, d, 2)["hold_pairs"]), 3)
