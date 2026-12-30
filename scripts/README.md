@@ -23,6 +23,8 @@ python3 scripts/torque_log.py analyze "$file" --start 5 --end 15
 
 离线回归使用 `python3 scripts/test_torque_log.py`。控制频率设置见[启动说明](../src/pi_arm_bringup/README.md#控制与采集频率)。
 
+已有分段实验、对齐的动力学轨迹或独立测量时，使用[关节力矩与末端误差离线分析](arm_id/README.md)。该工具不连接控制器。原始逐帧 CSV 需按实验分段，不能直接作为动力学轨迹。
+
 ## 工具索引
 
 | 工具 | 作用与影响 |

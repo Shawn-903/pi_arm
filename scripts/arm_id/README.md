@@ -1,0 +1,41 @@
+# 关节力矩与末端误差的离线验证
+
+在仓库根目录运行，依赖 Python 3.10 及以上、NumPy、PyYAML。程序只读文件，结果以 JSON 写到标准输出，无网络、ROS 或控制接口。所有角度均按[姿态约定](../../README.md#姿态约定)，J3、J4、J5 为复合总角。实验数据、标定和零点按[备份与恢复](../../README.md#备份与恢复)分开保管。
+
+```bash
+python3 -B -m unittest scripts.arm_id.test_arm_id
+python3 -B -m scripts.arm_id --cable can0.yaml static holds.json --verify
+python3 -B -m scripts.arm_id --cable can0.yaml static sweep.json --sweep 4 --next-run validation.json
+python3 -B -m scripts.arm_id --cable can0.yaml quasistatic --train j2.json j3.json j4.json j5.json j6.json --test v236.json v236.json v4.json v5.json v236.json
+python3 -B -m scripts.arm_id --cable can0.yaml dynamics trajectories.json
+python3 -B -m scripts.arm_id --cable can0.yaml wrist pairs.json
+python3 -B -m scripts.arm_id --cable can0.yaml endpoint tracker.json
+```
+
+选择与采集时相同的绳路文件。仅支持 v3/v4、CAN4 驱动 J5、CAN5 驱动 J4 的当前拓扑。电机方向和协议角比例来自本版本 URDF。实机运行期间的零点、绳路、工具、负载、预紧和 J1 装配须分别记录。J1 已固定且脱索取 `setup=J1_detached`，J1 复原取 `J1_restored`。两组独立分析，脱索时排除 CAN1，固定 J1 坐标为零。
+
+## 静态与低速扫描
+
+- 输入为一次从零位出发并返回零位的完整实验。字段见 [fixture](test_arm_id.py)。`status=complete`，`model.joint_angle_convention=total`，`controller` 为控制器实例 ID 与绳路状态对象组成的数组。状态对象含配置名、J2 预测开关 `j2` 和回差开关 `backlash`。没有回差历史时拒绝启用回差的记录。
+- `steps` 按 1 至 N 排序，`points` 从初始点 0 到 N。每点含目标、实测角、协议编码器角、Iq 原始码和按输出轴名义系数估算的力矩。每通道取同一约 3 秒、100 Hz 窗口的中位数。中途停止后恢复、`window.quality=holding_activity` 和审计中标记的点保留在输出，但不参与静态比较。运动段另行筛选。
+- `--sweep J` 的 J 取 2～6，另需 `sweeps` 数组。每段只动一个关节，在零位处分段。记录 `step, joint, sign, bins`。每个 2° 区间内保留沿运动方向反馈速度大于 0.5°/s 的帧。每行依次为帧数、时间中位数（秒）、6 个总角（度）、6 个反馈速度（度/秒）、6 个 CAN Iq 原始码，各通道分别取中位数。仅使用距离两端至少 2°、方向一致、速度中位数 1.5～2.5°/s、至少 60 帧的区间。结果描述区间中位数，不能解释瞬时尖峰。
+- 比较常数、sin(q)、cos(q) 三项与再加入速度符号的模型。按各段离零位最近端点的绝对角分组，正负对称且同范围的去程、回程一起留出。各段应使用相同的角度分界。另用 `--next-run` 测试一组更晚、同装配、同标定、同背景姿态的完整往返。它仅对第一组拟合的系数评分。优先查看 `sweep.motor_current_A.next_run` 中的 RMSE 和绝对误差 P95。该对照只表明方向项的预测价值，不能分解摩擦、弹性与控制器作用。
+- 若验收时同步统计原始帧，可按关节号字符串提供 `fixed_current_models`（can、angle 和 direction 两套系数）以及 `raw_current_scores`（两套模型各含 frames、rmse_A、p95_A 和 bias_A）。程序核对通道、系数和入选区间帧数，列为 `recorded_frame_scores`。每帧使用反馈角、方向及当帧电流，误差为预测减反馈。分箱中位数无法重建逐帧误差。
+- 单独使用 `--historical-j1 raw.csv` 可复算旧装配、指定速度 20°/s 的 J1 扫描，需同目录 `run.json`。仅取 J2 为 90°、J1 在 [15°,135°) 的第 5～8 段。前两段训练，后两段检验。此对照与脱索实验分开。
+- `design` 输出离线候选点，从自碰筛查通过的集合预留 8 点，再按信息矩阵行列式增益选取 16 点。只核对 URDF 包围盒、SRDF 排除项与每个点附近的局部接近段。未核对点间路径、真实绳路或环境。它不提供可执行轨迹。当前研究的候选角含接近偏移均在 ±60° 内，J4 限于 ±50°，J5 限于 ±45°。这些范围仅用于选点，单关节可达不保证组合可达。
+
+## 动力学
+
+`quasistatic` 用同一装配下的五组低速数据联合辨识。按 J2 至 J6 顺序给出训练和后续验证文件，同一个文件含多轴分段时可重复指定。每行只预测正在扫描的那个关节，固定其他轴为该段的背景目标角。使用 9 组质量和一阶质量矩（每组 4 列）、5 个协议常偏和 5 个方向系数。常偏按传动雅可比对应列和电机方向投影，方向项按该列绝对值乘关节运动符号投影。比较加方向项前后的预测误差，单位为名义理想绳路下的 N·m。按归一化后最大奇异值的 0.0001 截断。这里不辨识惯量，单轴单速度的数据也不能单独确定库仑摩擦。输入信号为控制器角度与电机电流，尚需独立关节角与力矩测量检验物理量。
+
+固定基座、无外部接触。只取 URDF 几何，用九个运动连杆各自的质量、一阶质量矩、关于连杆原点的惯量六分量构造 90 列回归矩阵。不使用 CAD 惯性数据。工具块可单独计算，工具不变时并入末端。用 A 表示模型输出轴角对总关节角的雅可比，D 为协议方向矩阵。协议输出轴力矩 m 用 Iq 码乘 `amps_per_count` 和 `nm_per_amp` 得到，系数已包含减速比。理想绳路投影为 `A.T @ (D * m)`，只用于估算。J2 预测启用时忽略其历史相关导数，静态编码器一致性检查也跳过 CAN2。
+
+`dynamics` 将刚体回归矩阵变换到 CAN 顺序，比较刚体加常偏与再加入各输出轴惯量、黏性和库仑项的模型。按训练集列尺度归一化后进行截断奇异值分解。输出系数用于预测，秩不足时不能解释成唯一的物理参数。检查保留秩、条件数、验证集误差和 `unsupported`（验证行落在训练所保留子空间外的最大相对分量）。
+
+输入见 [synthetic_dynamics](validation.py)。实测时将 `source` 设为 `measured`，按轨迹 ID 指定整条留出的 `holdout`。每条轨迹需 `id, calibration, setup, quality, time_s, q_rad, dq_rad_s, ddq_rad_s2, iq_raw`，质量为 `ok`。按同一时钟对齐，速度使用电机反馈换算，需先在各自轨迹内处理噪声、时延和加速度，避免跨训练与验证边界。输入为连续时间和对应的 N×6 数组。仅有静态中位数或匀速分箱时不做惯量辨识。
+
+## 独立测量
+
+- `wrist` 接受 `source=external`、`motor`（4 或 5）、`before_deg` 和 `after_deg`（每行是独立测得的 J2 和对应腕关节有符号总角）、`protocol_delta_deg`（原始协议角增量）、分组 `groups` 和留出组 `holdout`。优先固定 J2，比较弦长系数对留出绳长增量的预测。控制器角来自同一套绳路反解，不能用于外部核验。
+- `endpoint` 输入见 [synthetic_tracker](validation.py)，实测用 `source=tracker`。将事先独立配准到 `base_link` 的靶心 `marker_base_mm` 与目标角 `target_deg` 配对。提供靶心在 tool0 下的已知偏置 `marker_tool0_mm`。靶心在末轴轴线上时单点位置无法观测 J6。相同姿态的重复测量整组留出。可选的六轴 `predicted_load_nm` 需在运动前可得。比较关节常偏、常偏加负载项的留出位置误差。回放假定小修正附近的误差保持不变，实际改善要用新的外部测量复核。
+- `--verify` 运行人工生成的回归、秩和跟踪仪算例。用同一模型合成并拟合只检查数值实现。另有点质量加速度差分、虚功和靶点雅可比单测。程序不会把合成数据或离线回放标记为实机验证通过。
