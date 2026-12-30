@@ -3,7 +3,11 @@
 import numpy as np
 
 from .fit import Fit, finite, metrics
-from .static import check_input
+from .static import check_input, flags
+
+
+BASE = (("angle", 3), ("direction", 4))
+MODELS = BASE + (("interaction", 6),)
 
 
 def _extract(model, data, joint):
@@ -62,7 +66,27 @@ def _extract(model, data, joint):
 
 def _features(deg, velocity):
     angle = np.deg2rad(deg)
-    return np.stack([np.ones_like(deg), np.sin(angle), np.cos(angle), np.sign(velocity)], axis=1)
+    base = np.column_stack([np.ones_like(angle), np.sin(angle), np.cos(angle)])
+    return np.hstack([base, base*np.sign(velocity)[:, None]])
+
+
+def _hold_pairs(run, joint, can):
+    """Half of the difference after increasing and decreasing approaches."""
+    by_pose = {}
+    excluded = set(flags(run))
+    for leg in run["sweeps"]:
+        n = leg["step"]
+        if leg["joint"] == joint and n not in excluded:
+            p = run["points"][n]
+            pair = by_pose.setdefault(tuple(p["target_deg"]), {1: [], -1: []})
+            pair[leg["sign"]].append(p["can_iq_raw"][can-1]*run["amps_per_count"])
+    pairs = []
+    for pose, a in by_pose.items():
+        if a[1] and a[-1]:
+            increasing, decreasing = float(np.median(a[1])), float(np.median(a[-1]))
+            pairs.append(dict(target_deg=list(map(float, pose)), increasing_A=increasing,
+                              decreasing_A=decreasing, odd_A=(increasing-decreasing)/2))
+    return pairs
 
 
 def analyze_sweep(model, data, joint, validation=None):
@@ -75,6 +99,8 @@ def analyze_sweep(model, data, joint, validation=None):
     report.update(joint=joint, channels="ideal_cable_Nm", bins=len(y),
                   speed_abs_median_dps=float(np.median(abs(velocity))),
                   coefficient_order=["constant", "sin(q)", "cos(q)", "sign(dq)"],
+                  interaction_extra_terms=["sign(dq)*sin(q)", "sign(dq)*cos(q)"],
+                  hold_pairs=_hold_pairs(data, joint, can),
                   motor_current_A=dict(can=can, **_benchmark(X, amps, step, band, velocity)))
     if validation is not None:
         test, other, _, frames = _extract(model, validation, joint)
@@ -87,14 +113,40 @@ def analyze_sweep(model, data, joint, validation=None):
         V = _features(test[2], test[3])
         for out, measured in ((report, test[4]), (report["motor_current_A"], test[5])):
             result = dict(bins=len(V), steps=np.unique(test[0]).astype(int).tolist())
-            for key, k in (("angle", 3), ("direction", 4)):
+            for key, k in MODELS:
+                if key not in out:
+                    continue
                 error = V[:, :k] @ out[key]["coefficients"] - measured
                 result[key] = metrics(error[:, None])
+                result[key]["quadrants"] = _quadrants(test[2], test[3], error)
             result["rmse_reduction_pct"] = _reduction(result)
+            if "interaction" in result:
+                base, full = result["direction"], result["interaction"]
+                result["interaction_screen"] = dict(
+                    rmse_down_20pct=(base["rmse"][0] > 1e-12
+                                     and full["rmse"][0] <= .8*base["rmse"][0]),
+                    p95_lower=full["p95_abs"][0] < base["p95_abs"][0],
+                    grouped_rmse_lower=out["interaction"]["rmse"][0] < out["direction"]["rmse"][0],
+                    lower_in_four_quadrants=(len(full["quadrants"]) == 4 and all(
+                        scores["rmse"][0] < base["quadrants"][key]["rmse"][0]
+                        for key, scores in full["quadrants"].items())))
             out["next_run"] = result
+        report["next_hold_pairs"] = _hold_pairs(validation, joint, can)
         if "raw_current_scores" in validation:
             _check_recorded_scores(report["motor_current_A"], validation, joint, frames)
     return report
+
+
+def _quadrants(deg, speed, error):
+    """Check each side and direction separately. Both signs of motion matter."""
+    result = {}
+    for q, side in ((1, "positive"), (-1, "negative")):
+        for d, direction in ((1, "increasing"), (-1, "decreasing")):
+            selected = (q*deg > 0) & (d*speed > 0)
+            if selected.any():
+                result[side+"_"+direction] = dict(bins=int(selected.sum()),
+                                                  **metrics(error[selected, None]))
+    return result
 
 
 def _check_recorded_scores(report, run, joint, frames):
@@ -103,7 +155,7 @@ def _check_recorded_scores(report, run, joint, frames):
     scores = run["raw_current_scores"][str(joint)]
     if fixed["can"] != report["can"]:
         raise ValueError("Recorded CAN channel changed")
-    for key in ("angle", "direction"):
+    for key, _ in BASE:
         coef = finite(fixed[key], 1)
         expected = report[key]["coefficients"]
         stats = scores[key]
@@ -123,12 +175,16 @@ def _reduction(scores):
 
 def _benchmark(X, y, step, band, velocity):
     report = {}
-    for name, count in (("angle", 3), ("direction", 4)):
+    for name, count in MODELS:
         error = np.empty(len(y))
         folds = []
         for value in np.unique(band):
             test = band == value
             fit = Fit(X[~test, :count], y[~test])
+            if name == "interaction" and fit.rank < count:
+                # Sparse legacy runs can still support the original benchmarks.
+                report["interaction_skipped"] = "insufficient rank on a training fold"
+                break
             if (fit.rank != count or len(set(np.sign(velocity[test]))) < 2
                     or len(set(np.sign(velocity[~test]))) < 2):
                 raise ValueError("Insufficient bidirectional excitation")
@@ -136,7 +192,8 @@ def _benchmark(X, y, step, band, velocity):
             folds.append(dict(steps=np.unique(step[test]).astype(int).tolist(),
                               bins=int(test.sum()), coefficients=fit.coefficients.tolist(),
                               condition=fit.condition, **metrics(error[test, None])))
-        report[name] = dict(folds=folds, coefficients=Fit(X[:, :count], y).coefficients.tolist(),
-                            **metrics(error[:, None]))
+        else:
+            report[name] = dict(folds=folds, coefficients=Fit(X[:, :count], y).coefficients.tolist(),
+                                **metrics(error[:, None]))
     report["rmse_reduction_pct"] = _reduction(report)
     return report

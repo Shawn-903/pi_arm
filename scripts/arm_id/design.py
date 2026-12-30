@@ -46,12 +46,17 @@ def design(model, data, seed=76):
     probes = grid[:, None, :] + np.linspace(-1, 1, 25)[None, :, None] * approach
     gap = separation_mm(model, np.deg2rad(probes.reshape(-1, 6))).reshape(len(grid), -1)
     grid = grid[gap.min(axis=1) > 0]
-    if len(grid) < 24:
+    # Mirrored tests chosen before fitting. One inner pair and three pairs
+    # reaching the study bounds when the approach displacement is included.
+    centers = np.array([[56, 54, -17, 18, -20, 34], [-17, 11, 56, -46, 12, 28],
+                        [34, -32, 28, 14, 41, -56], [20, 19, -22, -12, 10, 19]])
+    centers[:, :first] = 0
+    held = np.vstack([-centers, centers])
+    if np.any(np.abs(held)+abs(approach) > HI):
+        raise ValueError("Approach outside the study envelope")
+    grid = grid[~np.any(np.all(grid[:, None] == held, axis=2), axis=1)]
+    if len(grid) < 16:
         raise ValueError("Not enough separated candidate poses")
-    grid = grid[rng.permutation(len(grid))]
-    # Reserve unseen poses before calculating the design basis.
-    held = grid[:8]
-    grid = grid[8:]
     wide = [np.zeros(6, dtype=int)]
     for i in range(first, 6):
         for s in (LO[i], HI[i]):

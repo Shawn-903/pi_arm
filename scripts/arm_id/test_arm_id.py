@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from . import dynamics, endpoint, quasistatic, static
+from . import dynamics, endpoint, quasistatic, static, transient
 from .design import design
 from .fit import grouped_fit
 from .geometry import separation_mm
@@ -143,6 +143,10 @@ class Research(unittest.TestCase):
         self.assertTrue(all(a[0] == 0 for a in r["test"]+r["train"]))
         reach = np.abs(r["test"]+r["train"])+np.abs(r["approach_offset"])
         self.assertTrue(np.all(reach <= [0, 60, 60, 50, 45, 60]))
+        self.assertTrue(r["do_not_execute"])
+        for sign in (1, -1):
+            extreme = np.max(sign*np.asarray(r["test"]), axis=0)+np.abs(r["approach_offset"])
+            np.testing.assert_array_equal(extreme, [0, 60, 60, 50, 45, 60])
         self.assertGreater(r["min_local_box_gap_mm"], 0)
         self.assertEqual(r["mixed"]["rank"], r["candidate_rank"])
         self.assertLess(r["test_fraction_outside_span"], 1e-5)
@@ -208,6 +212,20 @@ class Research(unittest.TestCase):
                 r[15] += 1
         current = analyze_sweep(self.m, d, 2, test)["motor_current_A"]
         self.assertAlmostEqual(current["next_run"]["direction"]["rmse"][0], 33/2048)
+        self.assertEqual(len(current["next_run"]["interaction"]["quadrants"]), 4)
+        self.assertEqual(len(analyze_sweep(self.m, d, 2)["hold_pairs"]), 3)
+        variable = deepcopy(d)
+        variable["points"][1]["window"] = {"quality": "holding_activity"}
+        for leg in variable["sweeps"]:
+            for row in leg["bins"]:
+                q = np.deg2rad(row[3])
+                row[15] += leg["sign"]*(12*np.sin(q)+5*np.cos(q))
+        richer = analyze_sweep(self.m, variable, 2)
+        self.assertEqual(len(richer["hold_pairs"]), 2)
+        self.assertGreater(richer["motor_current_A"]["direction"]["rmse"][0], .01)
+        self.assertLess(richer["motor_current_A"]["interaction"]["rmse"][0], 1e-8)
+        np.testing.assert_allclose(richer["motor_current_A"]["interaction"]["coefficients"][-2:],
+                                   np.array([12., 5.])*33/2048, atol=1e-10)
         test["fixed_current_models"] = {"2": dict(can=2, **{
             key: current[key]["coefficients"] for key in ("angle", "direction")})}
         test["raw_current_scores"] = {"2": {
@@ -232,6 +250,60 @@ class Research(unittest.TestCase):
         d["samples"][-1]["target_deg"] = d["samples"][0]["target_deg"]
         with self.assertRaises(ValueError):
             endpoint.evaluate(self.m, d)
+
+    def test_paired_approaches(self):
+        d = synthetic_tracker(self.m, self.poses, (0, 0, 33.5), paired=True)
+        result = endpoint.evaluate(self.m, d)
+        self.assertEqual(result["fit_joints"], [2, 3, 4, 5])
+        self.assertEqual(result["approach_separation"]["test"]["pairs"], 8)
+        xyz = np.asarray([s["marker_base_mm"] for s in d["samples"][-16:]])
+        self.assertAlmostEqual(result["approach_separation"]["test"]["mean_mm"],
+                               np.linalg.norm(xyz[::2]-xyz[1::2], axis=1).mean())
+        self.assertGreater(result["geometry_load"]["replay"]["rms_mm"], 1.)
+        pair = result["geometry_load_approach"]
+        self.assertEqual(pair["rank"], 12)
+        self.assertLess(pair["replay"]["rms_mm"], .1)
+        for key, invalid in (("fit_joints", [1, 4]), ("fit_joints", [2, 2]), ("source", "controller")):
+            with self.assertRaises(ValueError):
+                endpoint.evaluate(self.m, {**d, key: invalid})
+        d["samples"][1]["approach_from_deg"] = d["samples"][0]["approach_from_deg"]
+        with self.assertRaises(ValueError):
+            endpoint.evaluate(self.m, d)
+
+    def test_replay_requires_preserved_direction(self):
+        d = synthetic_tracker(self.m, self.poses, (0, 0, 33.5), paired=True)
+        for row in d["samples"]:
+            q = np.array(row["target_deg"])
+            row["approach_from_deg"] = q + (row["approach_from_deg"]-q)*.0001
+        r = endpoint.evaluate(self.m, d)
+        self.assertEqual(r["geometry_load_approach"]["replay"], "approach_changed")
+
+    def test_timed_inertia(self):
+        records = {}
+        t = np.arange(501)*.01
+        for n, direction in enumerate((1, -1, 1, -1), 1):
+            # Analytic velocity, acceleration and torque, independent of regression.
+            x = 3*t + n
+            v = direction*(12+5*np.sin(x)+2*np.sin(2*x))
+            q = direction*(-30+12*t-5/3*np.cos(x)-np.cos(2*x)/3)
+            alpha = np.deg2rad(direction*(15*np.cos(x)+12*np.cos(2*x)))
+            torque = (1.3*np.sin(np.deg2rad(q)) + .8*np.deg2rad(v)
+                      + direction*(.12+.4*np.cos(np.deg2rad(q))) + 1.2*alpha)
+            records[n] = (t, q, v, torque/6, torque, direction)
+        for radius in (4, 6, 8):
+            report = transient._evaluate(records, [1, 2], [3, 4], radius)
+            fit = report["ideal_cable_Nm"]["acceleration"]
+            self.assertAlmostEqual(fit["coefficients"][-1], 1.2, delta=.001)
+            self.assertLess(fit["edges"]["rmse"][0], .001)
+            self.assertGreater(report["ideal_cable_Nm"]["rate"]["edges"]["rmse"][0], .05)
+        timing = transient._timing_check(records, [1, 2], [3, 4])
+        self.assertAlmostEqual(timing["0"]["coefficient"], 1.2, delta=.001)
+        for split in (([1, 2], [2, 3]), ([1, 3], [2, 4])):
+            with self.assertRaises(ValueError):
+                transient._evaluate(records, *split, 6)
+        records[1][2][100:120] = 0
+        with self.assertRaises(ValueError):
+            transient._evaluate(records, [1, 2], [3, 4], 6)
 
     def test_quasistatic_holdout(self):
         data = fixture(self.m)

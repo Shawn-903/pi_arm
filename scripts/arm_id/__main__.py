@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from . import dynamics, endpoint, history, quasistatic, static
+from . import dynamics, endpoint, history, quasistatic, static, transient
 from .design import design
 from .model import Model
 from .sweep import analyze_sweep
@@ -25,6 +25,10 @@ def analyze(opt):
     if opt.mode == "quasistatic":
         result["quasistatic"] = quasistatic.evaluate(
             model, list(map(read, opt.train)), list(map(read, opt.test)))
+        return result
+    if opt.mode == "transient":
+        result["transient"] = transient.evaluate(
+            model, opt.input, opt.joint, opt.train, opt.test, opt.setup)
         return result
     data = read(opt.input)
     if opt.mode == "static":
@@ -61,6 +65,12 @@ def main(args=None):
     parser.add_argument("--cable", type=Path, required=True,
                         help="explicit cable model used in the session, v3/v4")
     subs = parser.add_subparsers(dest="mode", required=True)
+    timed = subs.add_parser("transient", allow_abbrev=False)
+    timed.add_argument("input", type=Path, help="raw.csv next to run.json")
+    timed.add_argument("--joint", type=int, choices=range(1, 7), required=True)
+    timed.add_argument("--setup", choices=("J1_restored", "J1_detached"), required=True)
+    for name in ("train", "test"):
+        timed.add_argument("--"+name, type=int, nargs="+", required=True, metavar="STEP")
     slow = subs.add_parser("quasistatic", allow_abbrev=False)
     for name in ("train", "test"):
         slow.add_argument("--"+name, nargs=5, type=Path, required=True,
